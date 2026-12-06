@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Afterlaunch — what happens to Solana tokens after launch?</title>
-<meta name="description" content="Survival rates of new Solana tokens by launchpad: how many are still trading after 1 hour, 1 day, 1 week. Built on CoinGecko on-chain data and Solana RPC.">
+<meta name="description" content="Survival rates of new Solana tokens by launchpad: how many are still trading 1 hour, 1 day and 1 week after launch. Built on CoinGecko on-chain data and Solana RPC.">
 <meta property="og:title" content="Afterlaunch — what happens after launch?">
 <meta property="og:description" content="Survival curves for pump.fun, Meteora DBC, Raydium LaunchLab, Bags, LetsBonk and more. Every number with n, CI and method.">
 <meta property="og:image" content="https://afterlaunch.zuhause-server.workers.dev/og/pump-fun.png?metric=day1">
@@ -22,14 +22,16 @@
 <section class="hero">
   <p class="eyebrow">Solana launchpads · live cohort tracking</p>
   <h1>What happens after launch?</h1>
-  <p class="lede">Thousands of tokens launch on Solana every hour. Afterlaunch follows random cohorts of them from the moment they appear and measures how many are <b>still trading</b> an hour, a day and a week later — per launchpad, with sample sizes, confidence intervals and the exact method.</p>
+  <p class="lede">Thousands of tokens launch on Solana every hour. Before you spend attention on one, it helps to know the base rate. Afterlaunch samples launch days while they are new, follows every sampled token from its launch time and measures how many are <b>still trading</b> an hour, a day and a week later, per launchpad, with sample sizes, confidence intervals and the exact method.</p>
+  <p class="pop" id="population"></p>
   <div id="headline" class="headline" aria-live="polite"><div class="skeleton">Loading live data…</div></div>
   <p class="attrib">On-chain data provided by <a href="https://www.geckoterminal.com/?utm_source=afterlaunch&utm_medium=referral" target="_blank" rel="noopener">GeckoTerminal</a> · Powered by <a href="https://www.coingecko.com/en/api?utm_source=afterlaunch&utm_medium=referral" target="_blank" rel="noopener">CoinGecko API</a> · Solana mainnet RPC · <span id="stamp"></span></p>
 </section>
 
 <section id="leaderboard">
   <h2>Launchpad leaderboard</h2>
-  <p class="sub">Share of launched tokens still trading (≥ $<span class="thr">100</span> volume in an hour) at each age. Pooled over cohorts whose status at that age is fully known. Hover a cell for n and 95% CI; <i>pending</i> means no cohort is old enough yet.</p>
+  <p class="sub">Share of tracked tokens still trading (an hour with ≥ $<span class="thr">100</span> of volume, counted from each token's launch time) at each age. Pooled over launch days in which every token's status at that age is known. Hover or tap a cell for n, launch days, per-day breakdown and the cluster-aware 95% CI; <i>pending</i> means no launch day is old enough yet.</p>
+  <p class="scrollhint">Swipe the table sideways for more columns →</p>
   <div class="tablewrap"><table id="lb" class="lb"></table></div>
   <p class="note" id="lbnote"></p>
 </section>
@@ -37,7 +39,7 @@
 <section id="curves">
   <div class="sechead">
     <div><h2>Survival curves</h2>
-    <p class="sub">Kaplan–Meier estimate of the share of tokens still alive at each age (log time axis). Young cohorts are right-censored, so curves stop where the data stops — nothing is extrapolated.</p></div>
+    <p class="sub">Kaplan–Meier estimate of the share of tokens still alive at each age since launch (log time axis), all measured launch days pooled. Young tokens are right-censored, so curves stop where the data stops; nothing is extrapolated.</p></div>
     <div class="controls">
       <label>Activity threshold
         <select id="thrSel"><option value="10">≥ $10 / hour</option><option value="100" selected>≥ $100 / hour</option><option value="1000">≥ $1,000 / hour</option></select>
@@ -54,15 +56,15 @@
 
 <section id="cohorts">
   <h2>Daily launch cohorts</h2>
-  <p class="sub">One row per launchpad and UTC launch day. Click a row to drill into the individual tokens.</p>
+  <p class="sub">One row per launchpad and UTC launch day. The newest fully measured day is open below; click any row to drill into its tokens.</p>
   <div class="controls"><label>Launchpad <select id="cohortLp"></select></label></div>
   <div class="tablewrap"><table id="cohortTable" class="ct"></table></div>
   <div id="drill" class="drill" hidden></div>
 </section>
 
 <section id="onchain">
-  <h2>On-chain check (Solana RPC)</h2>
-  <p class="sub">For a 1-in-4 random subsample we read the mint account and every token account straight from Solana mainnet: is the mint or freeze authority still enabled, how many holders are there, and how much of the supply sits in the ten largest <i>wallets</i> (owner key on the ed25519 curve — bonding curves and pool vaults are program-derived addresses and are excluded).</p>
+  <h2>On-chain: holder concentration (Solana RPC)</h2>
+  <p class="sub">For a 1-in-4 random subsample we read the mint account and every token account straight from Solana mainnet, split owners into wallets (key on the ed25519 curve) and program-derived accounts (bonding curves, pool vaults), and measure how concentrated the supply outside the programs is.</p>
   <div id="oc" class="ocgrid"></div>
 </section>
 
@@ -73,11 +75,12 @@
     <div>
       <div class="controls">
         <label>Launchpad <select id="cardLp"></select></label>
-        <label>Metric <select id="cardMetric"><option value="">best available</option><option value="hour1">still trading after 1 hour</option><option value="day1">still trading after 24 hours</option><option value="day3">still trading after 3 days</option><option value="day7">still trading after 7 days</option><option value="grad">graduated within 24h</option></select></label>
+        <label>Metric <select id="cardMetric"><option value="">best available</option><option value="hour1">still trading 1 hour after launch</option><option value="day1">still trading 24 hours after launch</option><option value="day3">still trading 3 days after launch</option><option value="day7">still trading 7 days after launch</option><option value="grad">graduated within 24h</option></select></label>
       </div>
       <img id="cardImg" class="cardimg" alt="Share card" width="1200" height="630">
     </div>
     <div class="sharebox">
+      <p id="shareTxt" class="sharetxt"></p>
       <a id="dlBtn" class="btn" download>Download PNG</a>
       <button id="copyLink" class="btn">Copy share link</button>
       <a id="xBtn" class="btn" target="_blank" rel="noopener">Post on X</a>

@@ -23,20 +23,21 @@ export function cardModel(stats, lpId, metric) {
   const lp = stats.launchpads.find(l => l.id === lpId);
   if (!lp || !LP[lpId]) return null;
   let key = METRICS[metric] ? metric : null;
-  if (!key) key = ['day7', 'day3', 'day1', 'hour1', 'grad'].find(k => METRICS[k].get(lp)?.n >= 30) || ['day1', 'hour1', 'grad'].find(k => METRICS[k].get(lp)?.n > 0) || 'day1';
+  if (!key) key = ['day7', 'day3', 'day1', 'hour1', 'grad'].find(k => METRICS[k].get(lp)?.n >= 100) || ['day1', 'hour1', 'grad'].find(k => METRICS[k].get(lp)?.n > 0) || 'day1';
   const v = METRICS[key].get(lp);
   if (!v || !v.n) return null;
-  const days = v.cohorts || stats.cohorts.filter(c => c.launchpad === lpId && c.tracked).map(c => c.day);
+  const days = v.cohorts || (lp.graduation ? [lp.graduation.first_day, lp.graduation.last_day] : []);
   const range = days.length ? (days.length > 1 ? `${fmtDay(days[0])}–${fmtDay(days.at(-1))}` : fmtDay(days[0])) + ' 2026' : '';
   const bars = [['1h', lp.hour1], ['24h', lp.day?.[1]], ['3d', lp.day?.[3]], ['7d', lp.day?.[7]]];
+  const fragile = v.unstable ? ' · varies by day: ' + v.by_day.map(b => `${fmtDay(b.day)} ${b.k}/${b.n}`).join(', ') : '';
   return {
     lp: lp.name, color: lp.color, big: fmtPct(v.p),
-    line1: `of ${lp.name} tokens launched ${range}`,
+    line1: `of ${lp.mode === 'sample' ? 'sampled ' : ''}${lp.name} tokens launched ${range}`,
     line2: METRICS[key].label + '.',
     def: key === 'grad'
       ? (lp.graduation?.graduated ? `CoinGecko launchpad_details.completed. Of all graduates: ${Math.round(100 * lp.graduation.within10m / lp.graduation.graduated)}% within 10 min, ${Math.round(100 * lp.graduation.low_liquidity_now / lp.graduation.graduated)}% now under $100 liquidity.` : 'CoinGecko launchpad_details.completed.')
-      : `"Trading" = at least $${stats.definitions.activityUsdPerHour} of volume in an hour; life ends at a ${stats.definitions.dormantHours}h dormant gap.`,
-    foot: `n = ${fmtN(v.n)} launches${lp.mode === 'sample' ? ' (random sample)' : ''} · 95% CI ${fmtPct(v.lo)}–${fmtPct(v.hi)}`,
+      : `"Trading" = at least $${stats.definitions.activityUsdPerHour} of volume in an hour counted from launch (launch + graduation pool); life ends at a ${stats.definitions.dormantHours}h gap.`,
+    foot: `n = ${fmtN(v.n)} launches · 95% CI ${fmtPct(v.lo)}–${fmtPct(v.hi)}${v.deff > 1.05 ? ' (cluster-adjusted)' : ''}${fragile}`,
     bars: bars.map(([l, b]) => ({ l, p: b?.p ?? null, n: b?.n ?? 0 })),
     metric: key,
   };
@@ -115,8 +116,15 @@ export async function renderCardPng(m) {
   const lx = 64;
   cv.text(m.line1, lx, 290, 'h', INK);
   cv.text(m.line2, lx, 340, 'h', INK);
-  cv.text(m.def, lx, 410, 's', INK2);
-  cv.text(m.foot, lx, 444, 's', INK2);
+  // wrap the definition and the n / CI line to the card width
+  const wrap = (txt, maxW) => {
+    const out = []; let cur = '';
+    for (const w of txt.split(' ')) { const t = cur ? cur + ' ' + w : w; if (cv.measure(t, 's') > maxW && cur) { out.push(cur); cur = w; } else cur = t; }
+    if (cur) out.push(cur);
+    return out;
+  };
+  const lines = [...wrap(m.def, W - 2 * lx).map(t => [t, INK2]), ...wrap(m.foot, W - 2 * lx).map(t => [t, INK])].slice(0, 4);
+  lines.forEach(([t, c], i) => cv.text(t, lx, 392 + i * 31, 's', c));
   // mini bars: share still trading at 1h / 24h / 3d / 7d
   const bx = 760, by = 50, bw = 72, gap = 26, bh = 140;
   cv.text('still trading after', bx, by - 4, 's', MUTED);

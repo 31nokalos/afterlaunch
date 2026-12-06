@@ -1,7 +1,9 @@
 // The Afterlaunch data pipeline. One step function shared by the Cloudflare cron and the local runner.
 // db: { all(sql, params) -> rows, run(sql, params), batch([[sql, params], ...]) }
+// Write budget (D1 free tier: 100k rows written/day): only sampled tokens get a row; enumeration results are one
+// row per window; each measurement or snapshot is a single UPDATE of the token row.
 import { LAUNCHPADS, LP, DEF, DAY, dayStr, dayStart, fnv1a, windowOffsetSec } from './config.js';
-import { lifetime, summarizeCandles } from './lifetime.js';
+import { launchHourVolumes, needsFine, lifetimeFromHours, summarizeHours, packHours, unpackHours } from './lifetime.js';
 import { mintInfo, holderStats } from './solana.js';
 
 const nowS = () => Math.floor(Date.now() / 1000);
@@ -9,26 +11,22 @@ const nowS = () => Math.floor(Date.now() / 1000);
 // ---- 1. plan cohorts + sampling windows ------------------------------------------------------
 export async function planCohorts(db, now = nowS()) {
   const out = [];
-  const first = dayStart(DEF.firstDay);
-  for (let d0 = first; d0 + DAY + DEF.minSampleDelayH * 3600 <= now; d0 += DAY) {
+  const have = new Set((await db.all('SELECT launchpad, day FROM cohorts', [])).map(r => r.launchpad + '|' + r.day));
+  const first = dayStart(DEF.firstDay), last = dayStart(DEF.lastDay);
+  for (let d0 = first; d0 <= last && d0 + DAY + DEF.minSampleDelayH * 3600 <= now; d0 += DAY) {
     const day = dayStr(d0);
-    const tooOld = now - d0 > DEF.maxSampleAgeDays * DAY;
+    if (now - d0 > DEF.maxSampleAgeDays * DAY) continue; // too old: megafilter no longer lists every pool
     for (const lp of LAUNCHPADS) {
-      const ex = await db.all('SELECT status FROM cohorts WHERE launchpad=? AND day=?', [lp.id, day]);
-      if (ex.length) continue;
-      if (tooOld) {
-        await db.run('INSERT INTO cohorts(launchpad,day,mode,windows_total,frame_seconds,status,note,created_ts) VALUES(?,?,?,?,?,?,?,?)',
-          [lp.id, day, lp.mode, 0, 0, 'skipped', 'cohort older than the window in which CoinGecko megafilter lists every pool', now]);
-        continue;
-      }
+      if (have.has(lp.id + '|' + day)) continue;
       const wins = [];
       if (lp.mode === 'sample') {
-        for (let h = 0; h < 24; h++) { const s = d0 + h * 3600 + windowOffsetSec(lp.id, day, h, lp.windowSec); wins.push([s, s + lp.windowSec]); }
+        for (let h = 0; h < 24; h++) { const s = d0 + h * 3600 + await windowOffsetSec(lp.id, day, h, lp.windowSec); wins.push([s, s + lp.windowSec]); }
       } else {
         for (let s = d0; s < d0 + DAY; s += lp.chunkH * 3600) wins.push([s, s + lp.chunkH * 3600]);
       }
       const frame = wins.reduce((a, w) => a + w[1] - w[0], 0);
-      const stmts = [['INSERT INTO cohorts(launchpad,day,mode,windows_total,frame_seconds,status,created_ts) VALUES(?,?,?,?,?,?,?)', [lp.id, day, lp.mode, wins.length, frame, 'sampling', now]]];
+      const rule = lp.mode === 'full' ? 'full' : day < DEF.sha256WindowsFrom ? 'fnv1a-legacy' : 'sha256';
+      const stmts = [['INSERT INTO cohorts(launchpad,day,mode,windows_total,frame_seconds,window_rule,status,created_ts) VALUES(?,?,?,?,?,?,?,?)', [lp.id, day, lp.mode, wins.length, frame, rule, 'sampling', now]]];
       for (const [s, e] of wins) stmts.push(['INSERT OR IGNORE INTO windows(id,launchpad,day,start_ts,end_ts,status) VALUES(?,?,?,?,?,?)', [`${lp.id}|${s}`, lp.id, day, s, e, 'pending']]);
       await db.batch(stmts);
       out.push(`${lp.id} ${day}: ${wins.length} windows`);
@@ -58,9 +56,15 @@ export async function enumerateWindow(cg, dex, startTs, endTs, maxPages = 45, pa
   return { pools: [...pools.values()], pages: maxPages, capped: true };
 }
 
+export function poolToCandidate(x) {
+  const tok = x.relationships.base_token.data.id.replace(/^solana_/, '');
+  const parts = x.attributes.name.split(' / ');
+  return [tok, x.attributes.address, Date.parse(x.attributes.pool_created_at) / 1000, parts[0].slice(0, 60), parts.slice(1).join(' / ').slice(0, 30), Math.round((+x.attributes.reserve_in_usd || 0) * 100) / 100, fnv1a(tok)];
+}
+
 async function stepWindows(ctx) {
   const { db, cg } = ctx;
-  const wins = await db.all("SELECT * FROM windows WHERE status='pending' ORDER BY start_ts LIMIT 3", []);
+  const wins = await db.all("SELECT * FROM windows WHERE status='pending' ORDER BY start_ts LIMIT 4", []);
   if (!wins.length) return false;
   for (const w of wins) {
     if (ctx.budget.cg < 8) return true;
@@ -81,20 +85,17 @@ async function stepWindows(ctx) {
         ctx.log.push(`window ${w.launchpad} ${w.day} capped -> split in 4`);
         continue;
       }
-      const stmts = [];
-      for (const x of pools) {
-        const tok = x.relationships.base_token.data.id.replace(/^solana_/, '');
-        const quote = x.attributes.name.split(' / ').slice(1).join(' / ');
-        stmts.push(['INSERT OR IGNORE INTO tokens(address,launchpad,day,pool,created_ts,name,quote,first_reserve,h) VALUES(?,?,?,?,?,?,?,?,?)',
-          [tok, w.launchpad, w.day, x.attributes.address, Date.parse(x.attributes.pool_created_at) / 1000, x.attributes.name.split(' / ')[0].slice(0, 60), quote.slice(0, 30), +x.attributes.reserve_in_usd || 0, fnv1a(tok)]]);
-      }
-      stmts.push(['UPDATE windows SET status=?, pages=?, pools_found=?, fetched_ts=? WHERE id=?', ['done', pages, pools.length, nowS(), w.id]]);
-      stmts.push(['UPDATE cohorts SET windows_done=windows_done+1, pools_found=pools_found+? WHERE launchpad=? AND day=?', [pools.length, w.launchpad, w.day]]);
-      await db.batch(stmts);
-      ctx.log.push(`window ${w.launchpad} ${new Date(w.start_ts * 1000).toISOString().slice(0, 16)} pools=${pools.length} pages=${pages}${capped ? ' CAPPED' : ''}`);
+      // keep only the lowest-hash candidates: no window can contribute more than `cap` tokens to the sample
+      const cap = LP[w.launchpad]?.cap ?? 300;
+      const cand = pools.map(poolToCandidate).sort((a, b) => a[6] - b[6]).slice(0, cap);
+      await db.batch([
+        ['UPDATE windows SET status=?, pages=?, pools_found=?, cand=?, fetched_ts=? WHERE id=?', ['done', pages, pools.length, JSON.stringify(cand), nowS(), w.id]],
+        ['UPDATE cohorts SET windows_done=windows_done+1, pools_found=pools_found+? WHERE launchpad=? AND day=?', [pools.length, w.launchpad, w.day]],
+      ]);
+      ctx.log.push(`window ${w.launchpad} ${new Date(w.start_ts * 1000).toISOString().slice(0, 16)} pools=${pools.length} pages=${pages}`);
     } catch (e) {
       ctx.budget.cg -= cg.count() - before;
-      await db.run("UPDATE windows SET err=? WHERE id=?", [String(e.message).slice(0, 200), w.id]);
+      await db.run('UPDATE windows SET err=? WHERE id=?', [String(e.message).slice(0, 200), w.id]);
       ctx.log.push('window error ' + e.message);
       return true;
     }
@@ -109,13 +110,17 @@ async function stepFinalize(ctx) {
   for (const c of ready) {
     const cap = LP[c.launchpad]?.cap ?? 300;
     const now = nowS();
-    // first OHLCV fetch once the token is 4 days old: by then any token that died on day 1 has a 72h dormant gap
-    await db.batch([
-      [`UPDATE tokens SET in_sample=1, next_fetch_ts=MAX(created_ts + ${DEF.fetchAgesDays[0] * DAY}, ?) WHERE address IN (SELECT address FROM tokens WHERE launchpad=? AND day=? ORDER BY h LIMIT ?)`, [now, c.launchpad, c.day, cap]],
-      [`UPDATE tokens SET onchain_sample=1 WHERE launchpad=? AND day=? AND in_sample=1 AND (h % ${DEF.onchainEvery})=0`, [c.launchpad, c.day]],
-      ["UPDATE cohorts SET status='tracking', finalized_ts=?, tokens_found=(SELECT COUNT(*) FROM tokens WHERE launchpad=? AND day=?), sample_n=(SELECT COUNT(*) FROM tokens WHERE launchpad=? AND day=? AND in_sample=1) WHERE launchpad=? AND day=?", [now, c.launchpad, c.day, c.launchpad, c.day, c.launchpad, c.day]],
-    ]);
-    ctx.log.push(`finalized ${c.launchpad} ${c.day}`);
+    const byTok = new Map();
+    for (const w of await db.all("SELECT cand FROM windows WHERE launchpad=? AND day=? AND status='done' AND cand IS NOT NULL", [c.launchpad, c.day])) {
+      for (const x of JSON.parse(w.cand)) if (!byTok.has(x[0])) byTok.set(x[0], x);
+    }
+    const pick = [...byTok.values()].sort((a, b) => a[6] - b[6]).slice(0, cap);
+    const stmts = pick.map(([tok, pool, created, name, quote, reserve, h]) => [
+      'INSERT OR IGNORE INTO tokens(address,launchpad,day,pool,created_ts,name,quote,first_reserve,h,onchain_sample,next_fetch_ts,next_snap,next_snap_ts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      [tok, c.launchpad, c.day, pool, created, name, quote, reserve, h, h % DEF.onchainEvery === 0 ? 1 : 0, Math.max(created + DEF.fetchAgesDays[0] * DAY, now), DEF.milestones[0], created + DEF.milestones[0] * DAY]]);
+    stmts.push(["UPDATE cohorts SET status='tracking', finalized_ts=?, sample_n=? WHERE launchpad=? AND day=?", [now, pick.length, c.launchpad, c.day]]);
+    await db.batch(stmts);
+    ctx.log.push(`finalized ${c.launchpad} ${c.day}: ${pick.length} of ${byTok.size}`);
     ctx.dirty = true;
   }
   return ready.length > 0;
@@ -123,27 +128,31 @@ async function stepFinalize(ctx) {
 
 // ---- 4. token snapshots via tokens/multi (graduation, reserve, 24h volume) --------------------
 // milestone 0 = first look right after sampling; N = taken while the token is N..N+1 days old
+export const nextMilestone = m => [0, ...DEF.milestones].find(x => x > m) ?? null;
 async function stepSnapshots(ctx) {
   const { db, cg } = ctx;
-  const now = nowS();
   let did = false;
-  const plans = [[0, `SELECT t.address, t.created_ts FROM tokens t LEFT JOIN snapshots s ON s.address=t.address AND s.milestone=0 WHERE t.in_sample=1 AND s.address IS NULL LIMIT 50`]];
-  for (const m of DEF.milestones) {
-    plans.push([m, `SELECT t.address, t.created_ts FROM tokens t LEFT JOIN snapshots s ON s.address=t.address AND s.milestone=${m}
-      WHERE t.in_sample=1 AND s.address IS NULL AND t.created_ts + ${m * DAY} <= ${now} AND t.created_ts + ${(m + 1) * DAY} > ${now} ORDER BY t.created_ts LIMIT 50`]);
-  }
-  for (const [m, sql] of plans) {
-    while (ctx.budget.cg >= 2) {
-      const rows = await db.all(sql, []);
-      if (!rows.length) break;
+  while (ctx.budget.cg >= 2) {
+    const now = nowS();
+    const rows = await db.all('SELECT address, created_ts, next_snap FROM tokens WHERE next_snap_ts IS NOT NULL AND next_snap_ts <= ? ORDER BY next_snap_ts LIMIT 50', [now]);
+    if (!rows.length) break;
+    const stmts = [], live = [];
+    for (const r of rows) {
+      const ageD = (now - r.created_ts) / DAY;
+      if (r.next_snap > 0 && ageD >= r.next_snap + 1) { // missed this milestone's 24h window: skip it, never backfill
+        let m = nextMilestone(r.next_snap);
+        while (m != null && ageD >= m + 1) m = nextMilestone(m);
+        stmts.push(['UPDATE tokens SET next_snap=?, next_snap_ts=? WHERE address=?', [m, m == null ? null : r.created_ts + m * DAY, r.address]]);
+      } else live.push(r);
+    }
+    if (live.length) {
       const before = cg.count();
-      const d = await cg(`/onchain/networks/solana/tokens/multi/${rows.map(r => r.address).join(',')}?include=top_pools`);
+      const d = await cg(`/onchain/networks/solana/tokens/multi/${live.map(r => r.address).join(',')}?include=top_pools`);
       ctx.budget.cg -= cg.count() - before;
       const pools = Object.fromEntries((d?.included || []).map(p => [p.id, p]));
       const byAddr = Object.fromEntries((d?.data || []).map(t => [t.attributes.address, t]));
       const taken = nowS();
-      const stmts = [];
-      for (const r of rows) {
+      for (const r of live) {
         const t = byAddr[r.address];
         const tp = t?.relationships?.top_pools?.data?.[0]?.id;
         const pool = tp ? pools[tp] : null;
@@ -153,51 +162,97 @@ async function stepSnapshots(ctx) {
         const reserve = pool ? +pool.attributes.reserve_in_usd : null;
         const vol24 = t ? +(t.attributes.volume_usd?.h24 ?? 0) : null;
         const dex = pool?.relationships?.dex?.data?.id || null;
-        stmts.push(['INSERT OR REPLACE INTO snapshots(address,milestone,taken_ts,age_h,reserve_usd,vol24,top_pool,top_dex,grad) VALUES(?,?,?,?,?,?,?,?,?)',
-          [r.address, m, taken, (taken - r.created_ts) / 3600, reserve, vol24, pool?.attributes?.address || null, dex, grad]]);
-        stmts.push(['UPDATE tokens SET grad=COALESCE(?,grad), grad_ts=COALESCE(?,grad_ts), grad_pool=COALESCE(?,grad_pool), grad_pct=COALESCE(?,grad_pct), snap_ts=?, snap_reserve=?, snap_vol24=?, snap_top_dex=? WHERE address=?',
-          [grad, gradTs, lpd?.migrated_destination_pool_address || null, lpd?.graduation_percentage ?? null, taken, reserve, vol24, dex, r.address]]);
+        const m = r.next_snap, nm = nextMilestone(m);
+        const liq = m > 0 ? JSON.stringify([taken, Math.round((taken - r.created_ts) / 36) / 100, reserve, vol24]) : null;
+        // a graduation discovered after the lifetime was measured: measure again, now including the graduation pool
+        stmts.push([`UPDATE tokens SET grad=COALESCE(?,grad), grad_ts=COALESCE(?,grad_ts), grad_pool=COALESCE(?,grad_pool), grad_pct=COALESCE(?,grad_pct),
+            snap_ts=?, snap_reserve=?, snap_vol24=?, snap_top_dex=?, liq=CASE WHEN ? IS NULL THEN liq ELSE json_set(COALESCE(liq,'{}'), '$."${m}"', json(?)) END,
+            next_snap=?, next_snap_ts=?, next_fetch_ts=CASE WHEN ?=1 AND COALESCE(grad,0)=0 AND obs_ts IS NOT NULL THEN ? ELSE next_fetch_ts END WHERE address=?`,
+          [grad, gradTs, lpd?.migrated_destination_pool_address || null, lpd?.graduation_percentage ?? null, taken, reserve, vol24, dex, liq, liq,
+            nm, nm == null ? null : r.created_ts + nm * DAY, grad, taken, r.address]]);
       }
-      await db.batch(stmts);
-      ctx.log.push(`snapshot m${m} x${rows.length}`);
-      did = true; ctx.dirty = true;
+      ctx.log.push(`snapshot x${live.length}`);
     }
+    await db.batch(stmts);
+    did = true; ctx.dirty = true;
   }
   return did;
 }
 
-// ---- 5. lifetime from hourly token OHLCV -------------------------------------------------------
+// ---- 5. lifetime from launch-pool + graduation-pool OHLCV, launch-relative --------------------
+const ohlcvPath = (pool, mint, tf, q) => `/onchain/networks/solana/pools/${pool}/ohlcv/${tf}?${q}&currency=usd&token=${mint}`;
+
+// Measures one token. prev: stored hv JSON (re-measurement reuses the first fineHours hours, which are final).
+// Returns { vol, fine, poolsUsed, calls, err }
+export async function measureToken(cg, t, obs, prevHv = null, prevObs = null) {
+  const ageH = (obs - t.created_ts) / 3600;
+  const pools = [t.pool];
+  if (t.grad === 1 && t.grad_pool && t.grad_pool !== t.pool) pools.push(t.grad_pool);
+  const limit = Math.min(1000, Math.ceil(ageH) + 2);
+  const reuseEarly = prevHv && prevObs && (prevObs - t.created_ts) / 3600 >= DEF.fineHours;
+  const specs = [];
+  let calls = 0, err = null;
+  for (const p of pools) {
+    const d = await cg(ohlcvPath(p, t.address, 'hour', `aggregate=1&limit=${limit}`)); calls++;
+    if (!d && p === t.pool) err = 'launch pool OHLCV not found';
+    specs.push({ pool: p, hourly: d?.data?.attributes?.ohlcv_list || [], fine: null });
+  }
+  const fineTo = Math.min(t.created_ts + DEF.fineHours * 3600, obs);
+  if (!reuseEarly) {
+    for (const s of specs) {
+      if (!needsFine(s.hourly, t.created_ts, DEF.fineHours, Math.min(...DEF.thresholds))) continue;
+      const d = await cg(ohlcvPath(s.pool, t.address, 'minute', `aggregate=${DEF.fineSec / 60}&limit=${DEF.fineLimit}&before_timestamp=${t.created_ts + DEF.fineHours * 3600}`)); calls++;
+      const list = d?.data?.attributes?.ohlcv_list || [];
+      s.fine = list; s.fineTo = fineTo;
+      s.fineFrom = list.length >= DEF.fineLimit ? Math.min(...list.map(c => +c[0])) : t.created_ts;
+    }
+  }
+  let vol = launchHourVolumes(t.created_ts, specs);
+  if (reuseEarly) {
+    const early = unpackHours(prevHv);
+    for (const k of [...vol.keys()]) if (k < DEF.fineHours) vol.delete(k);
+    for (const [k, v] of early) if (k < DEF.fineHours) vol.set(k, v);
+  }
+  return { vol, fine: specs.filter(s => s.fine).length, poolsUsed: pools.length, calls, err };
+}
+
+export function lifetimes(vol, createdTs, obs) {
+  const ageH = (obs - createdTs) / 3600, L = {};
+  for (const thr of DEF.thresholds) L[thr] = lifetimeFromHours(vol, ageH, thr, DEF.dormantHours);
+  return L;
+}
+
 async function stepOhlcv(ctx, maxTokens = 1e9) {
   const { db, cg } = ctx;
   const now = nowS();
-  const rows = await db.all('SELECT address, created_ts, fetches FROM tokens WHERE in_sample=1 AND next_fetch_ts IS NOT NULL AND next_fetch_ts<=? ORDER BY next_fetch_ts LIMIT ?', [now, Math.min(ctx.budget.cg, maxTokens, 40)]);
+  const rows = await db.all('SELECT address, pool, created_ts, grad, grad_pool, hv, obs_ts FROM tokens WHERE next_fetch_ts IS NOT NULL AND next_fetch_ts<=? ORDER BY next_fetch_ts LIMIT ?', [now, Math.min(maxTokens, Math.ceil(ctx.budget.cg / 1.5), 40)]);
   if (!rows.length) return false;
+  const stmts = [];
+  let n = 0;
   for (const r of rows) {
-    if (ctx.budget.cg < 1) break;
+    if (ctx.budget.cg < 4) break; // a token needs up to 4 calls
     const before = cg.count();
     try {
-      const ageH = (now - r.created_ts) / 3600;
-      const limit = Math.min(1000, Math.ceil(ageH) + 2);
-      const d = await cg(`/onchain/networks/solana/tokens/${r.address}/ohlcv/hour?aggregate=1&limit=${limit}&currency=usd`);
-      ctx.budget.cg -= cg.count() - before;
       const obs = nowS();
-      const candles = d?.data?.attributes?.ohlcv_list || [];
-      const L = {};
-      for (const thr of DEF.thresholds) L[thr] = lifetime(candles, r.created_ts, obs, thr, DEF.dormantHours);
-      const sm = summarizeCandles(candles, r.created_ts);
-      // next fetch: next checkpoint age, only if still alive (censored) under the primary definition
+      const m = await measureToken(cg, r, obs, r.hv, r.obs_ts);
+      ctx.budget.cg -= cg.count() - before;
+      const L = lifetimes(m.vol, r.created_ts, obs);
+      const sm = summarizeHours(m.vol);
       const ageD = (obs - r.created_ts) / DAY;
       const nextAge = DEF.fetchAgesDays.find(a => a > ageD + 0.01);
       const next = (!L[100].ended && nextAge) ? r.created_ts + nextAge * DAY : null;
-      await db.run(`UPDATE tokens SET obs_ts=?, candles=?, first24_vol=?, peak_hour_vol=?, life10_h=?, life100_h=?, life1000_h=?, gap10=?, gap100=?, gap1000=?, next_fetch_ts=?, fetches=fetches+1, ohlcv_err=? WHERE address=?`,
-        [obs, candles.length, sm.first24, sm.peak, L[10].lifeH, L[100].lifeH, L[1000].lifeH, +L[10].ended, +L[100].ended, +L[1000].ended, next, d ? null : 'not found', r.address]);
+      stmts.push([`UPDATE tokens SET obs_ts=?, hv=?, fine=?, pools_used=?, first24_vol=?, peak_hour_vol=?, life10_h=?, life100_h=?, life1000_h=?, gap10=?, gap100=?, gap1000=?, next_fetch_ts=?, fetches=fetches+1, ohlcv_err=? WHERE address=?`,
+        [obs, packHours(m.vol), m.fine, m.poolsUsed, Math.round(sm.first24 * 100) / 100, Math.round(sm.peak * 100) / 100, L[10].lifeH, L[100].lifeH, L[1000].lifeH, +L[10].ended, +L[100].ended, +L[1000].ended, next, m.err, r.address]]);
+      n++;
     } catch (e) {
       ctx.budget.cg -= cg.count() - before;
-      await db.run('UPDATE tokens SET ohlcv_err=?, next_fetch_ts=? WHERE address=?', [String(e.message).slice(0, 200), now + 3600, r.address]);
+      stmts.push(['UPDATE tokens SET ohlcv_err=?, next_fetch_ts=? WHERE address=?', [String(e.message).slice(0, 200), now + 3600, r.address]]);
       ctx.log.push('ohlcv error ' + e.message);
+      if (/retries exhausted|429/.test(e.message)) break;
     }
   }
-  ctx.log.push(`ohlcv x${rows.length}`);
+  await db.batch(stmts);
+  ctx.log.push(`ohlcv x${n}`);
   ctx.dirty = true;
   return true;
 }
@@ -211,23 +266,24 @@ async function stepOnchain(ctx, maxTokens = 10) {
   let infos;
   try { infos = await mintInfo(rpc, rows.map(r => r.address)); ctx.budget.rpc--; }
   catch (e) { ctx.log.push('rpc error ' + e.message); ctx.budget.rpc = 0; return false; }
+  const stmts = [];
   for (const r of rows) {
     if (ctx.budget.rpc < 1) break;
     const mi = infos[r.address];
-    if (!mi) { await db.run('UPDATE tokens SET rpc_err=?, rpc_ts=? WHERE address=?', ['mint account not found', nowS(), r.address]); continue; }
+    if (!mi) { stmts.push(['UPDATE tokens SET rpc_err=?, rpc_ts=? WHERE address=?', ['mint account not found', nowS(), r.address]]); continue; }
     try {
       if (mi.supply === 0n) throw new Error('zero supply');
       const hs = await holderStats(rpc, r.address, mi.program, mi.supply);
       ctx.budget.rpc -= 1;
-      await db.run('UPDATE tokens SET mint_auth=?, freeze_auth=?, top10_pct=?, holders_n=?, pda_pct=?, rpc_ts=? WHERE address=?', [mi.mintAuth, mi.freezeAuth, hs.top10, hs.holders, hs.pdaShare, nowS(), r.address]);
+      stmts.push(['UPDATE tokens SET mint_auth=?, freeze_auth=?, top10_pct=?, holders_n=?, pda_pct=?, rpc_ts=? WHERE address=?', [mi.mintAuth, mi.freezeAuth, hs.top10, hs.holders, hs.pdaShare, nowS(), r.address]]);
     } catch (e) {
       ctx.budget.rpc -= 1;
-      await db.run('UPDATE tokens SET rpc_err=? WHERE address=?', [String(e.message).slice(0, 200), r.address]);
-      ctx.log.push('rpc error ' + e.message);
+      stmts.push(['UPDATE tokens SET rpc_err=? WHERE address=?', [String(e.message).slice(0, 200), r.address]]);
       if (/429|Too many/i.test(e.message)) { ctx.budget.rpc = 0; break; }
     }
   }
-  ctx.log.push(`onchain x${rows.length}`);
+  await db.batch(stmts);
+  ctx.log.push(`onchain x${stmts.length}`);
   ctx.dirty = true;
   return true;
 }

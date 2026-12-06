@@ -1,15 +1,19 @@
 {
   "name": "afterlaunch",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "What happens after launch? Survival rates of Solana launchpad tokens, built on CoinGecko onchain data.",
   "scripts": {
     "test": "node --test test/*.test.mjs",
+    "demo": "npx -y wrangler@4 dev --port 8795 --local",
     "dev": "npx -y wrangler@4 dev --port 8795",
     "deploy": "npx -y wrangler@4 deploy",
-    "onchain": "node scripts/onchain-batch.mjs",
-    "backfill": "node scripts/local-run.mjs"
+    "backfill": "node scripts/local-run.mjs",
+    "stats": "node scripts/stats-local.mjs",
+    "snapshot": "node scripts/build-snapshot.mjs",
+    "seed": "node scripts/build-seed.mjs",
+    "onchain": "node scripts/onchain-batch.mjs"
   },
   "license": "MIT"
 }

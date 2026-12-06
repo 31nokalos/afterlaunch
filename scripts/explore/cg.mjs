@@ -1,13 +1,12 @@
-// Local CoinGecko helper: disk cache + rate limit + call counter. Key from env CG_KEY or macOS Keychain.
-import { execSync } from 'node:child_process';
+// Local CoinGecko helper used during exploration: disk cache + rate limit + call counter. Key from env CG_KEY only.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
 const CACHE = path.join(ROOT, '.cache', 'cg');
 fs.mkdirSync(CACHE, { recursive: true });
-let KEY = process.env.CG_KEY;
-if (!KEY) KEY = execSync('security find-generic-password -a godmode-builds -s coingecko-analyst-key -w').toString().trim();
+const KEY = process.env.CG_KEY;
+if (!KEY) throw new Error('Set CG_KEY');
 const BASE = 'https://pro-api.coingecko.com/api/v3';
 const COUNTER = path.join(ROOT, '.cache', 'calls.txt');
 let last = 0;

@@ -2,135 +2,122 @@
 
 **Live:** https://afterlaunch.zuhause-server.workers.dev
 
-Thousands of tokens launch on Solana every hour. Afterlaunch picks random cohorts of them while they are brand new, then follows every token and measures how many are **still trading** after 1 hour, 1 day, 3 days and 7 days (14 and 30 days once cohorts are old enough). Results are broken down by launchpad: pump.fun, Meteora DBC, Raydium LaunchLab, Stonk.fun, Bags, LetsBonk.fun, Moonit and Moonshot.
+Thousands of tokens launch on Solana every hour. If you trade them, research them or write about them, the first question is the base rate: how many are still trading a day later, and does the launchpad matter? Afterlaunch samples launch days while they are new, follows every sampled token from its own launch time and measures how many are **still trading** 1 hour, 24 hours, 3 days and 7 days after launch, per launchpad (pump.fun, Meteora DBC, Raydium LaunchLab, Stonk.fun, Bags, LetsBonk.fun, Moonit, Moonshot).
 
-It's for traders who want base rates before buying a fresh launch, for writers and researchers who need a number they can cite, and for launchpad teams comparing themselves with competitors. Every figure on the page shows its sample size, a 95% confidence interval, the data timestamp and the definition behind it. Nothing is interpolated: when a cohort isn't old enough yet, the page says *pending*.
+Every figure on the page states its population, launch days, sample size and a cluster-aware 95% interval. Nothing is interpolated: when no launch day is old enough, the page says *pending*.
 
 Built for the Superteam × CoinGecko "Long Tail: Analytics, Data & Media" track.
 
 ![Leaderboard and headline numbers](docs/screenshots/home.png)
 
+## Headline findings
+
+Snapshot: stats computed 6 Dec 2026 15:16 UTC. Population: new pools GeckoTerminal indexed for each launchpad (pump.fun: 24 sampled one-minute windows per day; others: every pool of the day, ≤ 300 tracked). Survival numbers pool the launch days whose status is fully known at that age; at this snapshot that is **30 Nov–1 Dec 2026** (2 days; more launch days are added by the cron as they reach age 4 days). The live site always shows the current numbers with their launch days.
+
+- **pump.fun:** 94.6% of sampled launches (1,135 of 1,200; 95% CI 93.2–95.7%) never had another hour with ≥ $100 of volume after their first hour. **1.9% (23 of 1,200; CI 1.2–2.9%) were still trading 24 hours after launch.** Those that did survive hour 1 had a median life of 14 h.
+- **Graduation is not survival:** 88% of Meteora DBC launches "graduated" within 24 h (1,567 of 1,781, launch days 30 Nov–5 Dec; 1,108 of 1,572 graduations within 10 minutes of launch, 1,523 with < $100 in their top pool when snapshotted), yet only 0.8% (5 of 600, 30 Nov–1 Dec) were still trading at 24 h. Bags: 52% graduated, 0 of 204 still trading at 24 h.
+- **Stonk.fun has the highest 24-hour share so far, 18.8% (81 of 431; CI 15.1–23.2%)**, but it is **not ranked yet** (2 fully measured launch days; ranking needs 3) and its days differ: 30 Nov 14.5% (19/131), 1 Dec 20.7% (62/300). Its 1-hour share is flagged as varying by day (19% vs 35%).
+- **On-chain:** days after launch, 97% of sampled pump.fun mints (833 of 859) and 97% of Raydium LaunchLab mints had more than 99% of their supply back in program-owned accounts (the bonding curve): nobody held them any more. Mint and freeze authority were revoked on all 2,520 checked mints, as designed (a sanity check, not a finding).
+- **Method finding:** measuring "1 hour" on clock hours (as v1 did) makes tokens launched at :45–:59 look alive 3× as often as those launched at :00–:14 (21.6% vs 7.1%); token-level OHLCV silently drops a token's bonding-curve or post-graduation history. v2 measures from launch time on both pools.
+
 ## What you can do on the site
 
-- **Launchpad leaderboard:** survival at 1h / 24h / 3d / 7d, median lifetime, graduation rate. Hover any cell to see k of n and the 95% CI.
-- **Survival curves:** a Kaplan–Meier curve per launchpad with right-censoring, a 95% band and a sensitivity switch for the activity threshold ($10 / $100 / $1,000 per hour).
-- **Daily cohorts:** one row per launchpad and UTC launch day. Click a row to see every tracked token with its lifetime, first-day volume, graduation and current liquidity, plus a link to the pool on GeckoTerminal.
-- **On-chain check:** mint and freeze authority, holder count and top-10 wallet concentration, read directly from Solana mainnet. The batch results cover a 1-in-4 subsample. Each token in the drill-down links to Solana Explorer.
-- **Share cards:** live PNG cards rendered by the Worker, with n and the definition printed on them (`/og/<launchpad>.png`), plus a share page with OG tags (`/card/<launchpad>`).
-- **Embed:** an iframe snippet for writers (`/embed?lp=pump-fun`) that carries the attribution.
+- **Leaderboard:** share still trading at 1 h / 24 h / 3 d / 7 d, the median life of tokens that survived their first hour, graduation within 24 h. Hover or tap a cell for k of n, launch days, the per-day breakdown and the interval. Ranking needs n ≥ 100 over ≥ 3 fully measured launch days and uses the lower end of the 24-hour interval; low-n rows are marked and listed separately.
+- **Survival curves:** Kaplan–Meier per launchpad with right-censoring, a log(−log) 95% band and a sensitivity switch for the activity threshold ($10 / $100 / $1,000 per hour).
+- **Daily cohorts:** one row per launchpad and UTC launch day; the newest fully measured day opens below with every tracked token, its lifetime, which pools it was measured on, graduation, liquidity and links to GeckoTerminal and Solana Explorer.
+- **On-chain (Solana RPC):** where the supply sits days after launch (program-owned accounts vs wallets), top-10 concentration of the supply outside program accounts, and mint/freeze authority as a sanity check.
+- **Share cards** (`/og/<launchpad>.png`, `/card/<launchpad>`) with n, launch days and the definition printed on them, and an **embed** (`/embed?lp=pump-fun`) that carries the attribution.
 
-## Headline findings (snapshot: stats computed 6 Dec 2026 13:31 UTC, launch days 30 Nov – 5 Dec 2026)
-
-The live site always shows the current numbers. These are the first ones:
-
-- **pump.fun (≈37,400 launches/day, estimated):** 92% of sampled launches (1,333 of 1,447; 95% CI 91–93%) never had another hour with ≥ $100 of volume after their launch hour. 29% never had a single such hour. **1.8% (22 of 1,200) were still trading 24 hours later.** 1.7% graduated to PumpSwap within 24h (54 of 3,233).
-- **Stonk.fun has the best 24-hour survival: 18% (78 of 431)**, about 10× pump.fun. With a stricter $1,000/h bar it drops to about 3% (Kaplan–Meier), so much of that activity is small trades.
-- **Meteora DBC: 88% "graduate" within 24h (1,567 of 1,780), yet only 0.5% (3 of 600) are still trading after 24h.** 1,108 of 1,572 graduations happened within 10 minutes of launch, and 1,523 graduated tokens had < $100 in their top pool when snapshotted. **Bags:** 52% graduated, 356 of 357 within 10 minutes, and 0 of 204 were still trading after 24h.
-- **On-chain:** mint and freeze authority were revoked on **all 2,552 mints** checked via Solana RPC. On these launchpads the classic rug checks don't separate survivors from the dead.
-
-| Survival curves | Cohort drill-down |
-|---|---|
-| ![Kaplan–Meier curves](docs/screenshots/curves.png) | ![Drill-down](docs/screenshots/drill.png) |
-| **Share card + embed** | **Mobile** |
-| ![Share](docs/screenshots/share.png) | ![Mobile](docs/screenshots/mobile.png) |
-
-Demo video (1:47, 1080p): recorded with `scripts/record-demo.mjs` (Playwright) and linked in the submission.
-
-## Method and definitions (short version; the full version is on the page)
+## Method (short version; the full version is on the page)
 
 | Term | Definition |
 |---|---|
-| Population | New pools that CoinGecko/GeckoTerminal indexes on Solana for each launchpad DEX id, found with `/onchain/pools/megafilter` filtered by pool age. |
-| Why only young cohorts | We measured that megafilter lists **every** new pool, including pools with zero trades, until they are about 7 days old. After that it drops inactive pools (pump.fun: about 1,400–1,800 pools per hour of launch time at 156–168h of age, about 60–190 per hour at 174h+). Sampling older days would only see survivors, so Afterlaunch samples a day while it is younger than 6.85 days and then follows those tokens by address. |
-| Sampling | pump.fun: 24 random 1-minute windows per UTC day, one per hour, with the minute fixed by a hash so the draw is reproducible. All pools created in those minutes are taken, and up to 600 per day are tracked. Other launchpads: every pool of the day is enumerated, and up to 300 per day are tracked, chosen by the lowest FNV-1a hash of the mint (a reproducible random subsample). |
-| Trading hour | An hourly CoinGecko token OHLCV candle with at least **$100** of volume (sensitivity: $10, $1,000). |
-| Lifetime | Time from pool creation to the end of the last trading hour before the first **72h** gap with none. |
-| Alive at age N | Lifetime > N. A token's status is *known* once its life has ended or it is at least N + 72h old at measurement. The leaderboard pools only cohorts whose status is fully known (exact proportions). The curves use Kaplan–Meier with censoring at (age at measurement − 72h), which doesn't depend on the outcome. |
-| Real liquidity | Most-liquid-pool `reserve_in_usd` ≥ $10k **and** token 24h volume ≥ $100, snapshotted by the cron while the token is N to N+1 days old (N = 1, 7, 14, 30). This is measured going forward only, because historical reserves are not available. |
-| Graduation | `launchpad_details.completed` / `completed_at` from the CoinGecko token endpoint. |
-| On-chain | Mint and freeze authority come from the mint account (`getMultipleAccounts`, jsonParsed). Holders come from `getProgramAccounts` on the token program with a memcmp filter on the mint. Top-10 share counts only owners whose key is on the ed25519 curve (wallets), so bonding curves and pool vaults (PDAs) are excluded. |
+| Population | New pools that CoinGecko/GeckoTerminal indexes on Solana for each launchpad DEX id, found with `/onchain/pools/megafilter` filtered by pool age. A token belongs to the launchpad of its first pool (its bonding curve). |
+| Why only young launch days | Megafilter lists **every** new pool, including pools with zero trades, until they are about 7 days old, then drops inactive pools (pump.fun: about 1,400–1,800 pools per hour of launch time at 156–168 h of age, about 60–190 at 174 h+). Sampling older days would only see survivors, so a day is sampled while it is younger than 6.85 days and its tokens are then followed by address. |
+| Sampling | pump.fun: all pools created in 24 one-minute windows per UTC day (one per hour), up to 600 tracked. For launch days 30 Nov–5 Dec the minute came from an FNV-1a hash that repeated nearly the same minute in blocks of hours (documented on the page); from 6 Dec it is SHA-256 based. Other launchpads: every pool of the day is enumerated, up to 300 per day tracked (lowest FNV-1a hash of the random mint address = reproducible random subsample). |
+| Trading hour | Launch-relative hour [launch + k h, launch + (k+1) h) with ≥ **$100** of volume, summed over the token's launch pool and graduation pool. First 25 hours from 5-minute candles (±2.5 min), later hours from hourly candles (±30 min). Sensitivity: $10, $1,000. |
+| Lifetime | End of the last trading hour before the first **72 h** gap without one. |
+| Alive at age N | Lifetime > N. Status is *known* once the life has ended or the token is at least N + 72 h old when measured (tokens are measured at ages 4, 10, 17, 33 days). The leaderboard pools only launch days where every token's status is known. |
+| Intervals | Wilson interval with a cluster-robust design effect (cluster = launchpad × UTC launch hour; for pump.fun one sampled minute), cross-checked with a cluster bootstrap in `scripts/verify.py`. Curves: Kaplan–Meier, Greenwood variance on the log(−log) scale. |
+| Graduation | `launchpad_details.completed` / `completed_at` / `migrated_destination_pool_address` from `/tokens/multi`. |
+| On-chain | `getMultipleAccounts` (jsonParsed) for authorities and supply; `getProgramAccounts` on SPL Token / Token-2022 with a memcmp on the mint and an owner+amount `dataSlice` for holders. Owners off the ed25519 curve (bonding curves, pool vaults) are program-owned. |
 
 ### Caveats
-- Volume includes bots and wash trading. "Trading" does not mean "healthy". The $1,000/h sensitivity setting shows how much that matters.
-- Token OHLCV comes from the token's most liquid pool at query time, so activity on minor secondary pools is not counted.
-- pump.fun is a cluster sample of minutes, and the CIs treat tokens as independent, so they are slightly too narrow. pump.fun launch counts are estimates (pools in the sampled minutes × 1,440). Other launchpads use exact counts of the pools CoinGecko indexed.
-- Graduation thresholds differ by launchpad and curve config. On Meteora DBC and Bags most graduations happen within 10 minutes and leave under $100 of liquidity, so a high graduation rate there is not a quality signal.
-- A day-N share is shown only when every tracked token of the cohort has either ended its life (a 72h dormant gap was observed) or is at least N + 3 days old. For launchpads where every sampled token is already dead this happens early. For pump.fun, day 7 needs cohorts that are at least 10 days old, day 14 at least 17 days and day 30 at least 33 days. Tracking started on 6 Dec 2026 with cohorts from 30 Nov, so day-7 numbers arrive from about 10 Dec. The CoinGecko key used for the live deployment expires on 31 Dec 2026. After that the site keeps showing the last computed numbers with their timestamp.
-- The on-chain concentration check is descriptive. It is read after launch, so it partly reflects the outcome.
+- Volume includes bots and wash trading; "trading" does not mean healthy. The $1,000/h setting shows how much that matters.
+- Only the launch pool and the graduation pool are counted, not other pools of the same token.
+- pump.fun launch counts are estimates (pools in the sampled minutes × 60); other launchpads are exact counts of the pools GeckoTerminal indexed.
+- Day-N shares need launch days at least N + 3 days old; day 7 arrives from about 10 Dec. New launch days are sampled up to 12 Dec (API budget); the key used for the live deployment expires 31 Dec 2026, after which the site keeps the last numbers with their timestamp.
+- The on-chain readings are descriptive and were taken days after launch, so they partly reflect the outcome.
 
 ## How the CoinGecko API is used
 
-CoinGecko on-chain data is the core of the product. Every survival number comes from it.
-
 | Endpoint | Used for |
 |---|---|
-| `GET /onchain/networks/solana/dexes` | Discover which launchpads exist as DEX ids (pump-fun, meteora-dbc, raydium-launchlab, stonkfun, bags-fm, letsbonk-fun, moonit, moonshot, boop-fun …) |
+| `GET /onchain/networks/solana/dexes` | Discover which launchpads exist as DEX ids |
 | `GET /onchain/pools/megafilter?networks=solana&dexes=…&sort=pool_created_at_desc&pool_created_hour_min/max=…` | Enumerate or sample every new pool in a time window (the sampling frame) |
-| `GET /onchain/networks/solana/tokens/{mint}/ohlcv/hour?limit=…` | Hourly volume history, which gives each token's lifetime (re-measured at ages 4, 10, 17 and 33 days) |
-| `GET /onchain/networks/solana/tokens/multi/{50 mints}?include=top_pools` | Graduation status and time (`launchpad_details`), most-liquid-pool reserve, 24h volume (milestone snapshots) |
-| `GET /onchain/networks/solana/pools/multi`, `/tokens/{mint}/pools` | Used during exploration and verification (graduated pump.fun → PumpSwap pools) |
+| `GET /onchain/networks/solana/pools/{pool}/ohlcv/hour` and `/ohlcv/minute?aggregate=5` | Launch-pool and graduation-pool volume, the basis of every lifetime |
+| `GET /onchain/networks/solana/tokens/multi/{≤50 mints}?include=top_pools` | Graduation status, time and destination pool; top-pool reserve and 24 h volume (day-1 snapshot) |
 
-Calls are budgeted: the cron stops at 6,000 CoinGecko calls per UTC day, and the initial backfill (sampling, repair pass, lifetimes, snapshots) used about 8,000 calls; data exploration about 500 more. The live call counter is on the page (Method section) and at `/api/health`.
-
-Attribution ("On-chain data provided by GeckoTerminal · Powered by CoinGecko API", with links) appears on every page, card and embed, as the [attribution guide](https://brand.coingecko.com/resources/attribution-guide) asks.
+Calls are budgeted in code: the Worker stops at 4,500 CoinGecko calls per UTC day and at 63,000 calls in total from 6 Dec (all sources), and the live counter is on the page (Method) and at `/api/health`. Attribution ("On-chain data provided by GeckoTerminal · Powered by CoinGecko API") appears on every page, card and embed.
 
 ## How Solana is used
 
-- **Solana mainnet RPC (JSON-RPC, no SDK):** `getMultipleAccounts` (jsonParsed mint accounts give mint and freeze authority and supply) and `getProgramAccounts` on SPL Token / Token-2022 with a memcmp filter on the mint and a `dataSlice` of owner and amount. Together they give holder counts, top-10 wallet share and the share held by program-derived accounts.
-- An **ed25519 on-curve check** (pure BigInt, in `src/core/solana.js`) separates real wallets from PDAs such as bonding curves and pool vaults.
-- Every token row in the drill-down links to Solana Explorer, so anyone can check the mint account themselves.
-- The public mainnet-beta endpoint rejects Cloudflare Workers egress ("Your IP or provider is blocked") and browser-origin requests (403), and it rate-limits `getTokenLargestAccounts` (HTTP 429). So the batch subsample runs from `scripts/onchain-batch.mjs` on any machine that can reach a Solana RPC, and uploads the results to the Worker through an authenticated admin endpoint. If `SOLANA_RPC` is set to a reachable endpoint, the Worker cron runs the same checks itself.
-- Every token in the dataset is a Solana SPL / Token-2022 mint launched on a Solana launchpad program, and graduation is tracked to the destination pool (PumpSwap, Meteora DAMM v2, Raydium).
+- **Solana mainnet RPC (JSON-RPC, no SDK):** `getMultipleAccounts` (mint accounts) and `getProgramAccounts` on SPL Token / Token-2022 with a memcmp filter on the mint and a `dataSlice` of owner and amount.
+- An **ed25519 on-curve check** (pure BigInt, `src/core/solana.js`) separates wallets from program-derived accounts.
+- Every token links to Solana Explorer; graduation is followed to the destination pool (PumpSwap, Meteora DAMM v2, Raydium).
+- The public mainnet-beta endpoint rejects Cloudflare Workers egress and browser-origin requests, so the 1-in-4 subsample is read by `scripts/onchain-batch.mjs` from any machine and uploaded through an authenticated admin endpoint. With `SOLANA_RPC` set to a reachable endpoint, the cron does it itself.
+- **Solana Action:** `/api/actions/card/<launchpad>` returns a spec-shaped `ActionGetResponse` (icon, title, description, label, `links.actions`) and answers POST with an `external-link` `ActionPostResponse`; `/actions.json` maps `/card/*` to it. CORS and `X-Action-Version` / `X-Blockchain-Ids` headers are set on every response. It is not registered with any Blink registry.
 
 ## Architecture
 
 ```
 Cloudflare Worker "afterlaunch" (free plan)
-├─ static site (public/) — index.html, app.js, embed.html
-├─ /api/stats, /api/cohort, /api/health        JSON from D1
+├─ static site (public/) — index.html, app.js, embed.html, data/ (committed snapshot)
+├─ /api/stats, /api/cohort, /api/health        JSON from D1 (falls back to public/data/ before the DB is filled)
 ├─ /og/<lp>.png, /card/<lp>                    PNG share cards (own PNG encoder + bitmap font, no native deps)
-├─ /api/actions/card/<lp>, /actions.json       Solana Action (Blink) metadata for a survival card
-├─ cron */10 * * * *                           src/core/pipeline.js tick: plan cohorts → enumerate windows →
-│                                              finalize sample → milestone snapshots → OHLCV lifetimes → stats
-└─ D1 "afterlaunch"                            cohorts, windows, tokens, snapshots, calls, runs, meta
+├─ /api/actions/card/<lp>, /actions.json       Solana Action metadata for a survival card
+├─ cron */10 * * * *                           src/core/pipeline.js: plan → enumerate windows → pick sample →
+│                                              day-1 snapshot → lifetimes (pool OHLCV) → stats (≤ every 2 h)
+└─ D1 "afterlaunch-v2"                         cohorts, windows, tokens, calls, runs, meta
 ```
 
-The same `src/core/pipeline.js` runs locally against SQLite (`scripts/local-run.mjs`). That runner did the initial backfill, and the result was copied to D1 (`scripts/push-d1.mjs`).
+**D1 free tier (100,000 rows written per day, shared by the whole account).** v1 wrote every enumerated pool as a row, kept a snapshot table and recomputed stats every 30 minutes; a bulk re-import then used up a day's write quota and the cron stalled. v2: only sampled tokens get a row (enumeration results are one row per window), snapshots are columns on the token row, few secondary indexes, stats at most every 2 hours, idle cron runs write 2 rows. A launch day costs about 9 rows written per tracked token over its life (≈ 19k/day at full sample sizes). The Worker logs `rows_written` per run, sums it per UTC day at `/api/health` (`d1_rows_written_today`) and stops writing at 60,000. The backfill is shipped as SQL chunks in the static assets (`npm run seed`, not committed) and applied by the cron a few chunks per run (~30k rows, once).
 
 ## Run it locally
 
-Requirements: Node 22+ (uses built-in `node:sqlite` and `node --test`), a CoinGecko API key with on-chain access (Analyst plan or above, for megafilter and token OHLCV).
+Requirements: Node 22+ (built-in `node:sqlite` and `node --test`).
+
+**Without an API key (judges):** the repo contains a derived-data snapshot (`public/data/`: the published stats and the token list of the newest fully measured launch day per launchpad; no keys).
 
 ```bash
 git clone https://github.com/31nokalos/afterlaunch && cd afterlaunch
-npm test                                   # survival math, lifetime definition, base58 / ed25519 helpers
+npm test        # survival math, launch-relative lifetimes, pool union, cluster CI, log-log KM, base58 / ed25519
+npm run demo    # wrangler dev on http://localhost:8795, serving the site from the committed snapshot
+```
 
-# 1) Run the pipeline locally against SQLite (.cache/afterlaunch.sqlite)
-export CG_KEY=...                          # never commit it; .env.example lists the variables
-node scripts/local-run.mjs --ticks 20      # samples recent cohorts, snapshots, OHLCV, RPC checks
-node scripts/stats-local.mjs               # prints the per-launchpad numbers, writes .cache/stats.json
+**With a CoinGecko key** (on-chain endpoints, Analyst plan or above):
 
-# 2) Run the Worker locally (port 8795) with a local D1
-cp .env.example .dev.vars                  # put your key in .dev.vars
-npx wrangler d1 migrations apply afterlaunch --local
-npx wrangler dev --port 8795 --test-scheduled
-curl "http://localhost:8795/__scheduled?cron=*/10+*+*+*+*"   # run one pipeline tick
-open http://localhost:8795
+```bash
+export CG_KEY=...                               # environment only; never commit it (.env.example lists variables)
+node scripts/local-run.mjs --ticks 20           # pipeline against .cache/al2.sqlite
+node scripts/stats-local.mjs                    # per-launchpad numbers, writes .cache/stats.json
+npm run snapshot                                # refresh public/data/ from your database
+CG_KEY=... python3 -I scripts/verify.py         # independent re-check, writes docs/VERIFICATION.md
 
-# 3) Deploy your own
-npx wrangler d1 create afterlaunch         # put the id into wrangler.toml
-npx wrangler d1 migrations apply afterlaunch --remote
+# deploy your own
+npx wrangler d1 create afterlaunch-v2           # put the id into wrangler.toml
+npm run seed                                    # optional: ship your local data as public/seed/ for the cron to apply
 printf '%s' "$CG_KEY" | npx wrangler secret put CG_KEY
 npm run deploy
 ```
 
 ## Verification
 
-`docs/VERIFICATION.md` records a spot check: five numbers on the live site recomputed from raw CoinGecko responses. `npm test` covers the Kaplan–Meier estimator (textbook example with censoring, ties, Greenwood CI), the lifetime definition, Wilson intervals, base58 and the on-curve check.
+`docs/VERIFICATION.md`: published numbers recomputed from fresh raw API responses and from the token rows by an independent Python implementation (lifetimes on launch + graduation pool, leaderboard cells with their cluster-adjusted interval plus a cluster bootstrap, a Kaplan–Meier point with its band, a megafilter pool count, a graduation time, authorities via RPC), followed by the investigations behind the method and the v2 review fixes.
 
 ## Built during the hackathon, with AI assistance
 
-All code, data and analysis were created from 6 Dec 2026 onwards, inside the hackathon window (the earliest tracked cohort is the 30 Nov launch day, sampled on 6 Dec). The project was built with heavy AI assistance: an AI coding agent wrote most of the code and ran the data exploration, under human direction and review. The data checks in `docs/VERIFICATION.md` were done against raw API responses.
+All code, data and analysis were created from 6 Dec 2026 onwards (the earliest tracked launch day is 30 Nov, sampled on 6 Dec). An AI coding agent wrote most of the code and ran the data work under human direction; an independent review found method problems in v1, which v2 fixes (see `docs/VERIFICATION-notes.md`).
 
 ## License
 

@@ -3,12 +3,13 @@
 // (measured: 15 of 190 pools in 8 pump.fun windows). Re-enumerate every stored window with 150 s
 // padding, add missing pools, then redo the reproducible hash subsample for capped cohorts.
 import { DatabaseSync } from 'node:sqlite';
-import { execSync } from 'node:child_process';
+// (v1 one-off: operates on the v1 database .cache/afterlaunch.sqlite, kept for the record)
 import { enumerateWindow } from '../src/core/pipeline.js';
 import { makeCg } from '../src/core/clients.js';
 import { LP, DEF, fnv1a } from '../src/core/config.js';
 const sq = new DatabaseSync(new URL('../.cache/afterlaunch.sqlite', import.meta.url).pathname, { timeout: 60000 });
-const key = process.env.CG_KEY || execSync('security find-generic-password -a godmode-builds -s coingecko-analyst-key -w').toString().trim();
+const key = process.env.CG_KEY;
+if (!key) throw new Error('Set CG_KEY');
 const onCall = api => sq.prepare("INSERT INTO calls(day,api,n) VALUES(?,?,1) ON CONFLICT(day,api) DO UPDATE SET n=n+1").run(new Date().toISOString().slice(0, 10), 'coingecko-local');
 const cg = makeCg({ key, onCall, minGapMs: 900 }); // runs alongside the backfill: keep the total under ~200 req/min
 const wins = sq.prepare("SELECT * FROM windows WHERE status='done' AND (err IS NULL OR err NOT LIKE 'repaired%') ORDER BY start_ts").all();

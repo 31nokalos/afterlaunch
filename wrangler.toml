@@ -8,12 +8,15 @@ directory = "./public"
 binding = "ASSETS"
 run_worker_first = ["/api/*", "/og/*", "/card/*", "/actions.json"]
 
+# v2 database (6 Dec 2026). Filled by the cron from public/seed/ (built with `npm run seed`, not committed).
 [[d1_databases]]
 binding = "DB"
-database_name = "afterlaunch"
-database_id = "5bf5ee44-e6df-4bc8-8af6-66ff90742524"
+database_name = "afterlaunch-v2"
+database_id = "1f036c7f-900b-44ec-b0db-062bacdfdd7b"
 migrations_dir = "migrations"
 
+# Every 10 minutes. Idle runs write 2 rows; work is capped per run (34 CoinGecko calls) and per day
+# (CoinGecko and D1 rows-written guards in src/worker.js), so the D1 free tier is never the bottleneck.
 [triggers]
 crons = ["*/10 * * * *"]
 
@@ -21,4 +24,4 @@ crons = ["*/10 * * * *"]
 enabled = true
 
 # Secrets (never committed): CG_KEY (CoinGecko API key), ADMIN_TOKEN (optional, for POST /api/admin/run)
-# Optional var: SOLANA_RPC (defaults to https://api.mainnet-beta.solana.com)
+# Optional var: SOLANA_RPC (a Solana RPC endpoint reachable from Cloudflare; the public one is not)

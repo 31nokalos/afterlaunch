@@ -14,7 +14,7 @@ const clip = async (sel, file, pad = 16) => {
 };
 await p.screenshot({ path: OUT + 'home.png' });
 await clip('#curves', 'curves.png');
-await p.locator('#cohortTable tbody tr').nth(4).click(); await p.waitForTimeout(2000);
+await p.waitForTimeout(1500);
 await clip('#drill', 'drill.png');
 await clip('#card', 'share.png');
 const m = await b.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });

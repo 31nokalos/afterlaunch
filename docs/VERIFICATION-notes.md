@@ -15,3 +15,17 @@ Up to 168h the rate is flat: it varies with time of day, and pools with zero tra
 **4. Graduation semantics.** CoinGecko's `launchpad_details` gives graduation status and time even after migration (for example, a pump.fun token that graduated 14 min after launch to PumpSwap pool `HipTZr…`). On Meteora DBC and Bags, most "graduations" happen within 10 minutes of launch, and the destination pool held under $100 at snapshot time (Meteora DBC: 1,523 of 1,572 graduated tokens in the first sample). The site reports graduation with this caveat.
 
 **5. Public RPC.** `getTokenLargestAccounts` returns HTTP 429 on api.mainnet-beta.solana.com ("Too many requests for a specific RPC call"), so holders are read with `getProgramAccounts` (memcmp on the mint, `dataSlice` owner+amount) instead. The endpoint also rejects Cloudflare Workers egress ("Your IP or provider is blocked"), so batch checks run from `scripts/onchain-batch.mjs` and live checks from the visitor's browser.
+
+## Review fixes (6 Dec 2026, v2 method)
+
+An independent review of v1 found problems with the measurement itself. Each was checked against the data before fixing:
+
+**6. Clock hours inflated "1 hour" survival.** v1 counted a token as alive at 1 hour if its hourly (clock-hour) candle after the launch hour had ≥ $100. A token launched at :50 then only needed a trade ten minutes later. Measured on the v1 data (all launchpads, tokens with a lifetime): alive-at-1h was 7.1% for tokens launched at :00–:14, 7.4% at :15–:29, 10.3% at :30–:44 and 21.6% at :45–:59 (pump.fun alone: 6.2% vs 28.3%). v2 measures launch-relative hours: 5-minute candles for the first 25 hours (fetched when the hourly data shows any trading after the launch clock hour), hourly candles afterwards, assigned by candle midpoint.
+
+**7. Token OHLCV follows the current top pool.** `/tokens/{mint}/ohlcv/hour` returns the candles of whichever pool is most liquid at query time. Example: pump.fun token DOOMINU (`AFkr74…wzpump`) graduated to PumpSwap on 4 Dec; its token OHLCV now starts on 4 Dec, so v1 saw no trading in the first 72 hours and recorded a lifetime of 0. Its bonding-curve pool OHLCV shows trading from 30 Nov. v2 reads pool OHLCV for the launch pool and the graduation pool (`launchpad_details.migrated_destination_pool_address`) and sums them per launch hour; DOOMINU's lifetime is now 145 h and still running.
+
+**8. Sampling minutes were not random.** The pump.fun window minute came from FNV-1a of "launchpad|day|hour"; consecutive hours differ only in the last characters, so the minute repeated in blocks (1 Dec: minutes 30–34 in 20 of 24 hours, 58 in the last four). Launch days 30 Nov–5 Dec keep these windows (re-sampling them is impossible: megafilter no longer lists their inactive pools) and the site says so. From 6 Dec the minute is SHA-256 based; a unit test checks the spread.
+
+**9. Intervals.** Tokens launched in the same minute (pump.fun) or in the same burst are not independent. Shares now use a cluster-robust design effect (cluster = launchpad × UTC launch hour) to widen the Wilson interval, and `scripts/verify.py` cross-checks it against a cluster bootstrap. Kaplan–Meier bands use the log(−log) transform instead of a clipped plain Greenwood interval.
+
+**10. On-chain.** Mint/freeze authority are revoked by design on these launchpads, so v2 reports them as a sanity check. Top-10 share of total supply mostly measured the bonding curve; v2 reports where the supply sits (program-owned accounts vs wallets) and top-10 concentration of the supply outside program accounts.

@@ -30,7 +30,9 @@ if (km?.steps?.length) {
 }
 svg += '</svg>';
 const d1 = l.day?.[1];
+const dfmt = d => new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const rng = d1?.cohorts?.length ? (d1.cohorts.length > 1 ? `${dfmt(d1.cohorts[0])}–${dfmt(d1.cohorts.at(-1))}` : dfmt(d1.cohorts[0])) + ' 2026' : '';
 document.getElementById('root').innerHTML = `<h1>What happens after launch on ${esc(l.name)}?</h1>
-<p class="sub"><span class="big">${pct(d1?.p)}</span> still trading 24h after launch${d1 ? ` (n=${d1.n.toLocaleString('en-US')})` : ''} · share of tokens alive by age (Kaplan–Meier, ≥ $${S.definitions.activityUsdPerHour}/h volume)</p>${svg}
+<p class="sub"><span class="big">${pct(d1?.p)}</span> of ${l.mode === 'sample' ? 'sampled ' : ''}tokens launched ${rng} were still trading 24 h after launch${d1 ? ` (${d1.k} of ${d1.n.toLocaleString('en-US')}, 95% CI ${pct(d1.lo)}–${pct(d1.hi)}${d1.unstable ? ', varies by day' : ''})` : ''}. Curve: share alive by age since launch (Kaplan–Meier, ≥ $${S.definitions.activityUsdPerHour} volume per hour, all measured launch days).</p>${svg}
 <div class="foot"><span>On-chain data provided by <a href="https://www.geckoterminal.com/?utm_source=afterlaunch&utm_medium=referral" target="_blank" rel="noopener">GeckoTerminal</a> · Powered by <a href="https://www.coingecko.com/en/api?utm_source=afterlaunch&utm_medium=referral" target="_blank" rel="noopener">CoinGecko API</a></span><a href="${location.origin}/?lp=${esc(l.id)}" target="_blank" rel="noopener">Afterlaunch · method &amp; n ↗</a></div>`;
 </script></body></html>

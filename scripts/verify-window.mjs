@@ -1,10 +1,11 @@
 // Verification: re-enumerate stored sampling windows with a different split and compare the pool sets.
 import { DatabaseSync } from 'node:sqlite';
-import { execSync } from 'node:child_process';
+// (v1 one-off, 6 Dec 2026: reads the v1 database .cache/afterlaunch.sqlite)
 import { enumerateWindow } from '../src/core/pipeline.js';
 import { makeCg } from '../src/core/clients.js';
 const sq = new DatabaseSync(new URL('../.cache/afterlaunch.sqlite', import.meta.url).pathname, { readOnly: true, timeout: 30000 });
-const key = process.env.CG_KEY || execSync('security find-generic-password -a godmode-builds -s coingecko-analyst-key -w').toString().trim();
+const key = process.env.CG_KEY;
+if (!key) throw new Error('Set CG_KEY');
 const cg = makeCg({ key });
 const pick = [
   ...sq.prepare("SELECT * FROM windows WHERE status='done' AND launchpad='pump-fun' AND day='2026-12-05' ORDER BY start_ts LIMIT 8 OFFSET 4").all(),

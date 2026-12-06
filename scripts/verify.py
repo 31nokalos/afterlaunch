@@ -1,158 +1,222 @@
 #!/usr/bin/env python3
-"""Independent spot check of numbers shown on the live site against raw API responses.
+"""Independent spot check of published numbers against raw API responses (v2 method).
 
-Written in Python (standard library only) on purpose: it re-implements the definitions without
-reusing the site's JavaScript. Writes docs/VERIFICATION.md. The CoinGecko key is read from the
-CG_KEY env var or the macOS Keychain and is never printed.
+Standard library only, on purpose: it re-implements the definitions (launch-relative hours, launch pool +
+graduation pool, 72h dormancy, cluster-adjusted interval, log-log Kaplan-Meier band) without reusing the
+site's JavaScript. Published numbers come from the stats JSON (--stats, default public/data/stats.json, the
+snapshot the site serves) and per-token rows from the local database (--db, default .cache/al2.sqlite).
+Writes docs/VERIFICATION.md. The CoinGecko key is read from the CG_KEY environment variable only.
 
-usage: python3 -I scripts/verify.py [--site URL] [--seed N]
+usage: CG_KEY=... python3 -I scripts/verify.py [--seed N]
 """
-import json, os, random, subprocess, sys, time, urllib.request, datetime as dt
+import json, math, os, random, sqlite3, sys, time, urllib.request, datetime as dt
 
-SITE = sys.argv[sys.argv.index('--site') + 1] if '--site' in sys.argv else 'https://afterlaunch.zuhause-server.workers.dev'
-SEED = int(sys.argv[sys.argv.index('--seed') + 1]) if '--seed' in sys.argv else 20261206
-KEY = os.environ.get('CG_KEY') or subprocess.check_output(['security', 'find-generic-password', '-a', 'godmode-builds', '-s', 'coingecko-analyst-key', '-w']).decode().strip()
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+arg = lambda k, d: sys.argv[sys.argv.index(k) + 1] if k in sys.argv else d
+SEED = int(arg('--seed', 20261206))
+STATS = arg('--stats', os.path.join(ROOT, 'public', 'data', 'stats.json'))
+DB = arg('--db', os.path.join(ROOT, '.cache', 'al2.sqlite'))
+KEY = os.environ.get('CG_KEY')
+if not KEY:
+    sys.exit('Set CG_KEY')
 CG = 'https://pro-api.coingecko.com/api/v3'
-UA = {'user-agent': 'afterlaunch-verify/1.0'}
+UA = {'user-agent': 'afterlaunch-verify/2.0'}
 calls = 0
 
-def get(url, headers=None):
-    req = urllib.request.Request(url, headers={**UA, **(headers or {})})
+def get(url, headers=None, data=None):
+    req = urllib.request.Request(url, data=data, headers={**UA, **(headers or {})})
     with urllib.request.urlopen(req, timeout=60) as r:
         return json.loads(r.read())
 
 def cg(path):
     global calls
     calls += 1
-    time.sleep(0.35)
+    time.sleep(0.4)
     return get(CG + path, {'x-cg-pro-api-key': KEY, 'accept': 'application/json'})
 
 def rpc(method, params):
-    req = urllib.request.Request('https://api.mainnet-beta.solana.com', data=json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params}).encode(), headers={**UA, 'content-type': 'application/json'})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return json.loads(r.read())['result']
+    return get('https://api.mainnet-beta.solana.com', {'content-type': 'application/json'}, json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params}).encode())['result']
 
 def iso(ts):
-    return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
+    return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
 
-def lifetime(candles, created, obs, thr=100, gap_h=72):
-    """Independent re-implementation of the site's definition."""
-    act = sorted(c[0] for c in candles if float(c[5]) >= thr)
-    gap = gap_h * 3600
-    last_end, gap_seen = None, False
-    for t in act:
-        start = max(t, created)
-        ref = last_end if last_end is not None else created
-        if start - ref >= gap:
-            gap_seen = True
+# ---------- independent re-implementation of the lifetime definition
+def ohlcv(pool, mint, tf, q):
+    d = cg(f"/onchain/networks/solana/pools/{pool}/ohlcv/{tf}?{q}&currency=usd&token={mint}")
+    return (d.get('data') or {}).get('attributes', {}).get('ohlcv_list') or []
+
+def hour_volumes(tok, obs):
+    """Launch-hour volumes from raw pool candles; returns (volumes, pools used, pools with 5-minute data)."""
+    created = tok['created_ts']
+    pools = [tok['pool']] + ([tok['grad_pool']] if tok['grad'] == 1 and tok['grad_pool'] and tok['grad_pool'] != tok['pool'] else [])
+    limit = min(1000, math.ceil((obs - created) / 3600) + 2)
+    vol, nfine = {}, 0
+    for p in pools:
+        hourly = ohlcv(p, tok['address'], 'hour', f'aggregate=1&limit={limit}')
+        covered = set()
+        if any(created < c[0] < created + 25 * 3600 and c[5] >= 5 for c in hourly):
+            fine = ohlcv(p, tok['address'], 'minute', f'aggregate=5&limit=300&before_timestamp={created + 25 * 3600}')
+            nfine += 1
+            frm = min(c[0] for c in fine) if len(fine) >= 300 else created
+            to = min(created + 25 * 3600, obs)
+            covered = {k for k in range(0, 26) if created + k * 3600 >= frm and created + (k + 1) * 3600 <= to}
+            for c in fine:
+                k = 0 if c[0] <= created else int((c[0] - created) // 3600)
+                if k in covered and c[0] < to:
+                    vol[k] = vol.get(k, 0) + c[5]
+        for c in hourly:
+            k = 0 if c[0] <= created else max(0, int((c[0] + 1800 - created) // 3600))
+            if k not in covered:
+                vol[k] = vol.get(k, 0) + c[5]
+    return vol, len(pools), nfine
+
+def life_from(vol, age_h, thr=100, gap=72):
+    prev, ended = 0, False
+    for k in sorted(k for k, v in vol.items() if v >= thr and k < age_h):
+        if k - prev >= gap:
+            ended = True
             break
-        last_end = max(t + 3600, last_end or 0)
-    end = last_end if last_end is not None else created
-    ended = gap_seen or obs - end >= gap
-    return max(0.0, (min(end, obs) - created) / 3600), ended
+        prev = k + 1
+    life = min(prev, max(0, math.ceil(age_h)))
+    return life, ended or age_h - life >= gap
+
+def wilson(p, n, z=1.96):
+    den = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / den
+    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den
+    return max(0, c - h), min(1, c + h)
 
 rng = random.Random(SEED)
-stats = get(SITE + '/api/stats')
-L = {l['id']: l for l in stats['launchpads']}
+S = json.load(open(STATS))
+L = {l['id']: l for l in S['launchpads']}
+db = sqlite3.connect(f'file:{DB}?mode=ro', uri=True)
+db.row_factory = sqlite3.Row
+rows = lambda q, *a: [dict(r) for r in db.execute(q, a)]
 out = []
 def rec(title, site_val, raw_val, ok, detail):
     out.append((title, site_val, raw_val, ok, detail))
     print(('OK  ' if ok else 'DIFF'), title, '| site:', site_val, '| raw:', raw_val)
 
-# 1) lifetime of a random pump.fun token whose life has ended
-cohorts = [c for c in stats['cohorts'] if c['launchpad'] == 'pump-fun' and c['ohlcv_fetched'] > 0]
-c = rng.choice(cohorts)
-toks = get(f"{SITE}/api/cohort?lp=pump-fun&day={c['day']}")['tokens']
-cand = [t for t in toks if t['obs_ts'] and t['gap100'] == 1 and t['life100_h'] > 1] or [t for t in toks if t['obs_ts'] and t['gap100'] == 1]
-t = rng.choice(cand)
-o = cg(f"/onchain/networks/solana/tokens/{t['address']}/ohlcv/hour?aggregate=1&limit=1000&currency=usd")
-lst = o['data']['attributes']['ohlcv_list']
-life, ended = lifetime(lst, t['created_ts'], int(time.time()))
-rec(f"Lifetime of pump.fun token {t['name']} ({t['address']}), cohort {c['day']}",
-    f"{t['life100_h']:.3f} h (ended={bool(t['gap100'])})", f"{life:.3f} h (ended={ended})",
-    abs(life - t['life100_h']) < 1e-6 and ended,
-    f"Raw: GET /onchain/networks/solana/tokens/{{mint}}/ohlcv/hour, {len(lst)} hourly candles; candles with volume >= $100 at hour offsets {[round((x[0]-t['created_ts'])/3600,2) for x in lst if float(x[5])>=100][:12]}. Python re-implementation of the lifetime definition.")
+def check_life(title, tok):
+    now = int(time.time())
+    vol, npools, nfine = hour_volumes(tok, now)
+    life, ended = life_from(vol, (now - tok['created_ts']) / 3600)
+    trading = sorted(k for k, v in vol.items() if v >= 100)
+    ok = life == tok['life100_h'] and ended == bool(tok['gap100'])
+    rec(f"{title}: {tok['name']} ({tok['address']}), launched {iso(tok['created_ts'])}", f"{tok['life100_h']:.0f} h (ended={bool(tok['gap100'])})", f"{life} h (ended={ended})", ok,
+        f"Raw pool OHLCV from {npools} pool(s) ({'launch + graduation pool' if npools == 2 else 'launch pool'}), 5-minute candles for {nfine} pool(s); launch hours with >= $100: {trading[:15]}{' ...' if len(trading) > 15 else ''}.")
 
-# 2) a second lifetime, from another launchpad
-lp2 = rng.choice([k for k in ['bags-fm', 'raydium-launchlab', 'meteora-dbc', 'stonkfun', 'letsbonk-fun'] if L.get(k, {}).get('ohlcv_fetched')])
-c2 = rng.choice([c for c in stats['cohorts'] if c['launchpad'] == lp2 and c['ohlcv_fetched'] > 0])
-toks2 = get(f"{SITE}/api/cohort?lp={lp2}&day={c2['day']}")['tokens']
-t2 = rng.choice([x for x in toks2 if x['obs_ts'] and x['gap100'] == 1 and x['life100_h'] > 0] or [x for x in toks2 if x['obs_ts']])
-o2 = cg(f"/onchain/networks/solana/tokens/{t2['address']}/ohlcv/hour?aggregate=1&limit=1000&currency=usd")
-life2, ended2 = lifetime(o2['data']['attributes']['ohlcv_list'], t2['created_ts'], int(time.time()))
-rec(f"Lifetime of {L[lp2]['name']} token {t2['name']} ({t2['address']}), cohort {c2['day']}",
-    f"{t2['life100_h']:.3f} h (ended={bool(t2['gap100'])})", f"{life2:.3f} h (ended={ended2})",
-    abs(life2 - t2['life100_h']) < 1e-6 and (ended2 or not t2['gap100']),
-    'Same method as above.')
+# 1) lifetime of a random pump.fun token that traded past its first hour and has ended
+t = rng.choice(rows("SELECT * FROM tokens WHERE launchpad='pump-fun' AND gap100=1 AND life100_h > 1 AND obs_ts IS NOT NULL"))
+check_life('Lifetime of pump.fun token', t)
+# 2) lifetime of a graduated token measured on launch + graduation pool (the union)
+t2 = rng.choice(rows("SELECT * FROM tokens WHERE pools_used=2 AND life100_h > 1 AND obs_ts IS NOT NULL"))
+check_life(f"Lifetime of graduated {L[t2['launchpad']]['name']} token (union of pools)", t2)
 
-# 3) leaderboard cell: 24h survival for a launchpad, recomputed from the per-token lists
-lp3 = rng.choice([k for k, v in L.items() if v.get('day') and v['day'].get('1')])
-cell = L[lp3]['day']['1']
-k = n = 0
-for d in cell['cohorts']:
-    for x in get(f"{SITE}/api/cohort?lp={lp3}&day={d}")['tokens']:
+# 3) + 4) leaderboard cells recomputed from per-token rows, incl. the cluster-adjusted interval and a cluster bootstrap
+def cell(lp, age, label):
+    c = L[lp]['ages'][str(age)]
+    toks = rows(f"SELECT * FROM tokens WHERE launchpad=? AND day IN ({','.join('?' * len(c['cohorts']))})", lp, *c['cohorts'])
+    clusters = {}
+    for x in toks:
         if not x['obs_ts']:
             continue
-        age_h = (x['obs_ts'] - x['created_ts']) / 3600
-        known = x['gap100'] == 1 or age_h - 72 >= 24
-        alive = (x['gap100'] == 1 and x['life100_h'] > 24) or (x['gap100'] == 0 and age_h - 72 >= 24)
-        n += known; k += alive
-rec(f"Leaderboard '{L[lp3]['name']} · 24 hours' cell", f"{cell['k']}/{cell['n']} = {cell['p']*100:.2f}%", f"{k}/{n} = {k/n*100:.2f}%",
-    k == cell['k'] and n == cell['n'], f"Recomputed in Python from /api/cohort token rows for cohorts {', '.join(cell['cohorts'])}.")
+        a = (x['obs_ts'] - x['created_ts']) / 3600
+        known = x['gap100'] == 1 or a - 72 >= age
+        alive = (x['gap100'] == 1 and x['life100_h'] > age) or (x['gap100'] == 0 and a - 72 >= age)
+        key = x['created_ts'] // 3600
+        k, n = clusters.get(key, (0, 0))
+        clusters[key] = (k + alive, n + known)
+    cl = [v for v in clusters.values() if v[1]]
+    K, N, C = sum(k for k, _ in cl), sum(n for _, n in cl), len(cl)
+    p = K / N
+    deff = max(1, (C / (C - 1) * sum((k - p * n) ** 2 for k, n in cl) / N ** 2) / (p * (1 - p) / N)) if 0 < p < 1 else 1
+    lo, hi = wilson(p, N / deff)
+    boot = []
+    for _ in range(2000):
+        s = [cl[rng.randrange(C)] for _ in range(C)]
+        boot.append(sum(k for k, _ in s) / max(1, sum(n for _, n in s)))
+    boot.sort()
+    rec(f"Leaderboard '{L[lp]['name']} · {label}' (launch days {c['cohorts'][0]} to {c['cohorts'][-1]})",
+        f"{c['k']}/{c['n']} = {c['p']*100:.2f}% [{c['lo']*100:.2f}–{c['hi']*100:.2f}]", f"{K}/{N} = {p*100:.2f}% [{lo*100:.2f}–{hi*100:.2f}]",
+        K == c['k'] and N == c['n'] and abs(lo - c['lo']) < 1e-6 and abs(hi - c['hi']) < 1e-6,
+        f"Recomputed in Python from the token rows; {C} launch-hour clusters, design effect {deff:.2f}. Cross-check, cluster bootstrap (2,000 resamples of launch-hour clusters) 95% percentile interval: {boot[50]*100:.2f}–{boot[1949]*100:.2f}%.")
 
-# 4) cohort pool count for a fully enumerated small launchpad, from a fresh megafilter enumeration
-small = [c for c in stats['cohorts'] if c['launchpad'] in ('moonshot', 'moonit', 'letsbonk-fun', 'bags-fm') and c['mode'] == 'full' and c['pools_found'] > 0]
-c4 = rng.choice(small)
+cell('pump-fun', 1, '1 hour')
+cell(rng.choice([k for k in ('meteora-dbc', 'raydium-launchlab', 'stonkfun', 'letsbonk-fun', 'bags-fm') if L[k]['ages'].get('24')]), 24, '24 hours')
+
+# 5) Kaplan-Meier S(24h) and its log-log band for pump.fun from the token rows
+km = {}
+for x in rows("SELECT * FROM tokens WHERE launchpad='pump-fun' AND obs_ts IS NOT NULL"):
+    if x['gap100'] == 1:
+        t_, e = int(x['life100_h']), 1
+    else:
+        t_, e = int((x['obs_ts'] - x['created_ts']) / 3600 - 72), 0
+        if t_ <= 0:
+            continue
+    d, c = km.get(t_, (0, 0))
+    km[t_] = (d + e, c + 1 - e)
+risk, s, gw = sum(d + c for d, c in km.values()), 1.0, 0.0
+for t_ in sorted(km):
+    if t_ > 24:
+        break
+    d, c = km[t_]
+    if d:
+        s *= 1 - d / risk
+        gw += d / (risk * (risk - d))
+    risk -= d + c
+se = math.sqrt(gw) / abs(math.log(s))
+klo, khi = s ** math.exp(1.96 * se), s ** math.exp(-1.96 * se)
+sp = L['pump-fun']['km']['100']['points']['24']
+rec("Kaplan–Meier S(24 h) for pump.fun with log-log 95% band", f"{sp['s']*100:.2f}% [{sp['lo']*100:.2f}–{sp['hi']*100:.2f}]", f"{s*100:.2f}% [{klo*100:.2f}–{khi*100:.2f}]",
+    abs(s - sp['s']) < 1e-4 and abs(klo - sp['lo']) < 1e-4 and abs(khi - sp['hi']) < 1e-4, 'Product-limit estimator over all measured pump.fun tokens (censored at age at measurement minus 72 h), Greenwood variance on the log(-log S) scale.')
+
+# 6) pool count for a fully enumerated small launchpad, from a fresh megafilter enumeration (cohort must be < 7 days old)
+young = [c for c in S['cohorts'] if c['launchpad'] in ('moonshot', 'moonit', 'bags-fm') and c['pools_found'] > 0 and time.time() - dt.datetime.fromisoformat(c['day'] + 'T00:00:00+00:00').timestamp() < 6 * 86400]
+c4 = rng.choice(young)
 d0 = int(dt.datetime.fromisoformat(c4['day'] + 'T00:00:00+00:00').timestamp())
-found = {}
+found = set()
 for part in range(4):
-    s, e = d0 + part * 21600, d0 + (part + 1) * 21600
+    s0, e0 = d0 + part * 21600, d0 + (part + 1) * 21600
     for page in range(1, 40):
         now = time.time()
-        hmin, hmax = max(0, (now - (e + 300)) / 3600), (now - (s - 300)) / 3600
+        hmin, hmax = max(0, (now - (e0 + 300)) / 3600), (now - (s0 - 300)) / 3600
         r = cg(f"/onchain/pools/megafilter?networks=solana&dexes={c4['launchpad']}&sort=pool_created_at_desc&pool_created_hour_min={hmin:.5f}&pool_created_hour_max={hmax:.5f}&page={page}")
         for x in r['data']:
             ts = dt.datetime.fromisoformat(x['attributes']['pool_created_at'].replace('Z', '+00:00')).timestamp()
-            if s <= ts < e:
-                found[x['attributes']['address']] = 1
+            if s0 <= ts < e0:
+                found.add(x['attributes']['address'])
         if len(r['data']) < 20:
             break
-age_days = (time.time() - d0) / 86400
 rec(f"Pools found for {L[c4['launchpad']]['name']} on {c4['day']}", c4['pools_found'], len(found), c4['pools_found'] == len(found),
-    f"Fresh megafilter enumeration in four 6-hour windows with 300 s padding. Cohort age now {age_days:.1f} days (megafilter drops inactive pools after ~7 days, so a lower raw count for older days is expected).")
+    f"Fresh megafilter enumeration in four 6-hour windows with 300 s padding; cohort is {(time.time() - d0) / 86400:.1f} days old.")
 
-# 5) graduation time + liquidity snapshot of a graduated token
-grads = [x for x in toks + toks2 if x['grad'] == 1 and x['grad_ts']]
-if not grads:
-    for d in [c['day'] for c in stats['cohorts'] if c['launchpad'] == 'meteora-dbc'][:2]:
-        grads += [x for x in get(f"{SITE}/api/cohort?lp=meteora-dbc&day={d}")['tokens'] if x['grad'] == 1]
-g = rng.choice(grads)
+# 7) graduation time of a graduated token
+g = rng.choice(rows("SELECT * FROM tokens WHERE grad=1 AND grad_ts IS NOT NULL"))
 tm = cg(f"/onchain/networks/solana/tokens/multi/{g['address']}?include=top_pools")
 lpd = tm['data'][0]['attributes'].get('launchpad_details') or {}
 raw_ts = int(dt.datetime.fromisoformat(lpd['completed_at'].replace('Z', '+00:00')).timestamp()) if lpd.get('completed_at') else None
-rec(f"Graduation time of {g['name']} ({g['address']})", iso(g['grad_ts']), iso(raw_ts) if raw_ts else None, raw_ts == g['grad_ts'],
-    f"launchpad_details: {json.dumps(lpd)}. Site snapshot of top-pool reserve: ${g['snap_reserve']} at {iso(g['snap_ts'])}; raw reserve now: ${(tm.get('included') or [{}])[0].get('attributes', {}).get('reserve_in_usd')}.")
+rec(f"Graduation time of {g['name']} ({g['address']})", iso(g['grad_ts']), iso(raw_ts) if raw_ts else None, raw_ts == g['grad_ts'] and lpd.get('migrated_destination_pool_address') == g['grad_pool'],
+    f"launchpad_details: {json.dumps(lpd)}")
 
-# 6) on-chain: mint/freeze authority straight from Solana RPC for a checked token
-checked = [x for x in toks + toks2 if x['rpc_ts']]
-if checked:
-    h = rng.choice(checked)
-    acc = rpc('getAccountInfo', [h['address'], {'encoding': 'jsonParsed'}])['value']['data']['parsed']['info']
-    raw = f"mint={'on' if acc['mintAuthority'] else 'off'}, freeze={'on' if acc['freezeAuthority'] else 'off'}"
-    site = f"mint={'on' if h['mint_auth'] else 'off'}, freeze={'on' if h['freeze_auth'] else 'off'}"
-    rec(f"Mint/freeze authority of {h['name']} ({h['address']})", site, raw, site == raw, 'Raw: Solana getAccountInfo (jsonParsed) on api.mainnet-beta.solana.com.')
+# 8) sanity check: authorities straight from Solana RPC
+h = rng.choice(rows("SELECT * FROM tokens WHERE rpc_ts IS NOT NULL AND rpc_err IS NULL"))
+acc = rpc('getAccountInfo', [h['address'], {'encoding': 'jsonParsed'}])['value']['data']['parsed']['info']
+raw = f"mint={'on' if acc['mintAuthority'] else 'off'}, freeze={'on' if acc['freezeAuthority'] else 'off'}"
+site = f"mint={'on' if h['mint_auth'] else 'off'}, freeze={'on' if h['freeze_auth'] else 'off'}"
+rec(f"Mint/freeze authority of {h['name']} ({h['address']})", site, raw, site == raw, 'Raw: Solana getAccountInfo (jsonParsed) on api.mainnet-beta.solana.com.')
 
 ok = sum(1 for r in out if r[3])
-md = [f"# Verification log\n", f"Run: {iso(int(time.time()))} · site stats computed {iso(stats['generated_ts'])} · seed {SEED} · CoinGecko calls used by this check: {calls}\n",
-      "Each row takes a number shown on the live site (from `/api/stats` or the `/api/cohort` drill-down) and recomputes it from a fresh raw API response with an independent Python implementation (`scripts/verify.py`).\n",
-      f"**Result: {ok} of {len(out)} checks match.**\n", "| # | What | Site | Raw / recomputed | Match |", "|---|---|---|---|---|"]
+md = ["# Verification log\n", f"Run: {iso(int(time.time()))} · stats computed {iso(S['generated_ts'])} · seed {SEED} · CoinGecko calls used by this check: {calls}\n",
+      "Each row takes a published number (from the stats the site serves, or a token row behind the `/api/cohort` drill-down) and recomputes it from fresh raw API responses or from the token rows with an independent Python implementation (`scripts/verify.py`).\n",
+      f"**Result: {ok} of {len(out)} checks match.**\n", "| # | What | Published | Raw / recomputed | Match |", "|---|---|---|---|---|"]
 for i, (title, s, r, okk, _) in enumerate(out, 1):
     md.append(f"| {i} | {title} | {s} | {r} | {'yes' if okk else 'NO'} |")
 md.append('\n## Details\n')
 for i, (title, s, r, okk, detail) in enumerate(out, 1):
     md.append(f"{i}. **{title}**: {detail}")
-extra = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'docs', 'VERIFICATION-notes.md')
+extra = os.path.join(ROOT, 'docs', 'VERIFICATION-notes.md')
 if os.path.exists(extra):
     md.append('\n' + open(extra).read())
-open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'docs', 'VERIFICATION.md'), 'w').write('\n'.join(md) + '\n')
+open(os.path.join(ROOT, 'docs', 'VERIFICATION.md'), 'w').write('\n'.join(md) + '\n')
 print(f'{ok}/{len(out)} ok; wrote docs/VERIFICATION.md; calls {calls}')

@@ -1,101 +1,99 @@
-// Aggregates the D1/SQLite tables into the JSON the site renders. Heavy lifting is done in SQL so the
-// Worker stays inside the free-plan CPU budget; Kaplan-Meier runs on grouped counts.
-import { LAUNCHPADS, LP, DEF, DAY } from './config.js';
-import { kaplanMeierGrouped, survivalAt, medianSurvival, wilson } from './km.js';
+// Aggregates the D1/SQLite tables into the JSON the site renders. Heavy lifting is done in a few SQL scans
+// (rows read are cheap on D1, Worker CPU is not); Kaplan-Meier runs on grouped counts.
+import { LAUNCHPADS, LP, DEF, DAY, LEGACY_WINDOWS_NOTE } from './config.js';
+import { kaplanMeierGrouped, survivalAt, medianSurvival, wilson, clusterWilson } from './km.js';
 
-const CEIL = x => `(CAST(${x} AS INTEGER) + ((${x}) > CAST(${x} AS INTEGER)))`;
 const AGE_OBS_H = `((obs_ts - created_ts) / 3600.0)`;
 export const CURVE_POINTS_H = [0, 1, 2, 3, 6, 12, 24, 36, 48, 72, 96, 120, 144, 168, 240, 336, 504, 720];
-export const DAY_MARKS = [1, 3, 7, 14, 30];
+export const AGES_H = [1, 6, 24, 72, 168, 336, 720];
 
-// SQL fragments for "status at day N is known" and "alive at day N" under threshold thr
+// SQL fragments: status at age N (hours) is known / token alive at age N, under threshold thr
 export function knownAt(thr, hours) {
-  return `(gap${thr}=1 OR ${AGE_OBS_H} - ${DEF.dormantHours} >= ${hours})`;
+  return `(obs_ts IS NOT NULL AND (gap${thr}=1 OR ${AGE_OBS_H} - ${DEF.dormantHours} >= ${hours}))`;
 }
 export function aliveAt(thr, hours) {
-  return `((gap${thr}=1 AND life${thr}_h > ${hours}) OR (gap${thr}=0 AND ${AGE_OBS_H} - ${DEF.dormantHours} >= ${hours}))`;
+  return `(obs_ts IS NOT NULL AND ((gap${thr}=1 AND life${thr}_h > ${hours}) OR (gap${thr}=0 AND ${AGE_OBS_H} - ${DEF.dormantHours} >= ${hours})))`;
+}
+const LIQ = (m, i) => `json_extract(liq, '$."${m}"[${i}]')`;
+const liquidAt = m => `(${LIQ(m, 2)} >= ${DEF.liquidReserveUsd} AND ${LIQ(m, 3)} >= ${DEF.liquidVol24Usd})`;
+
+// Per-day stability: do the per-day shares disagree beyond their own 95% intervals?
+export function dayStability(byDay) {
+  const ds = byDay.filter(d => d.n >= 20).map(d => ({ ...d, ...wilson(d.k, d.n) }));
+  const K = byDay.reduce((a, d) => a + d.k, 0);
+  const top = byDay.reduce((m, d) => (d.k > (m?.k ?? -1) ? d : m), null);
+  const unstable = ds.length >= 2 && Math.max(...ds.map(d => d.lo)) > Math.min(...ds.map(d => d.hi));
+  return { unstable, top_day: top && K ? top.day : null, top_day_share: K ? top.k / K : null };
 }
 
 export async function computeStats(db, nowTs = Math.floor(Date.now() / 1000)) {
-  const out = { generated_ts: nowTs, definitions: { ...DEF }, curve_points_h: CURVE_POINTS_H, launchpads: [], cohorts: [], calls: {}, notes: [] };
+  const out = { generated_ts: nowTs, definitions: { ...DEF }, curve_points_h: CURVE_POINTS_H, ages_h: AGES_H, legacy_windows_note: LEGACY_WINDOWS_NOTE, launchpads: [], cohorts: [], calls: {}, notes: [] };
 
-  // ---- API usage
   for (const r of await db.all('SELECT api, SUM(n) n FROM calls GROUP BY api', [])) { const k = r.api.replace(/-local$/, ''); out.calls[k] = (out.calls[k] || 0) + r.n; }
 
-  // ---- cohorts and sampling frame
-  const cohorts = await db.all('SELECT * FROM cohorts ORDER BY day, launchpad', []);
-  const perCohort = await db.all(`SELECT launchpad, day, COUNT(*) tracked, SUM(obs_ts IS NOT NULL) fetched,
-      MIN(obs_ts) first_obs, MAX(obs_ts) last_obs, MIN(snap_ts) first_snap, MAX(snap_ts) last_snap,
-      ${DAY_MARKS.map(n => `SUM(${knownAt(100, n * 24)}) k${n}, SUM(${aliveAt(100, n * 24)}) a${n}`).join(', ')},
+  // ---- scan 1: one row per launchpad x launch day x UTC launch hour (the cluster used for intervals)
+  const cl = await db.all(`SELECT launchpad, day, CAST(created_ts / 3600 AS INTEGER) hr, COUNT(*) n, SUM(obs_ts IS NOT NULL) fetched,
+      ${AGES_H.map(a => `SUM(${knownAt(100, a)}) k${a}, SUM(${aliveAt(100, a)}) a${a}`).join(', ')},
       SUM(grad IS NOT NULL) grad_known, SUM(grad=1) grad_n,
       SUM(grad=1 AND grad_ts - created_ts <= 86400) grad1, SUM(grad IS NOT NULL AND (snap_ts - created_ts >= 86400 OR (grad=1 AND grad_ts - created_ts <= 86400))) grad1_known,
-      SUM(grad=1 AND grad_ts - created_ts <= 60) grad_instant
-    FROM tokens WHERE in_sample=1 GROUP BY launchpad, day`, []);
-  const pcMap = Object.fromEntries(perCohort.map(r => [r.launchpad + '|' + r.day, r]));
-  const liq = await db.all(`SELECT t.launchpad, t.day, s.milestone, COUNT(*) n,
-      SUM(s.reserve_usd >= ${DEF.liquidReserveUsd} AND s.vol24 >= ${DEF.liquidVol24Usd}) k,
-      MIN(s.taken_ts) t0, MAX(s.taken_ts) t1, MIN(s.age_h) age_min, MAX(s.age_h) age_max
-    FROM snapshots s JOIN tokens t ON t.address=s.address WHERE t.in_sample=1 GROUP BY t.launchpad, t.day, s.milestone`, []);
-  const liqMap = {};
-  for (const r of liq) (liqMap[r.launchpad + '|' + r.day] ||= {})[r.milestone] = r;
+      SUM(grad=1 AND grad_ts - created_ts <= 60) grad_instant, SUM(grad=1 AND grad_ts - created_ts <= 600) grad_10m,
+      SUM(grad=1 AND snap_reserve < 100) grad_lowliq, SUM(grad=1 AND snap_reserve >= 10000) grad_liq10k,
+      SUM(obs_ts IS NOT NULL AND life100_h = 0) never100, SUM(gap100 IS NOT NULL) n100, SUM(pools_used = 2) two_pools, SUM(fine > 0) fine_n,
+      ${DEF.milestones.map(m => `SUM(${LIQ(m, 0)} IS NOT NULL) l${m}n, SUM(${liquidAt(m)}) l${m}k, MIN(${LIQ(m, 1)}) l${m}amin, MAX(${LIQ(m, 1)}) l${m}amax`).join(', ')},
+      MIN(created_ts) c0, MAX(created_ts) c1, MIN(obs_ts) o0, MAX(obs_ts) o1, MIN(next_fetch_ts) nf, SUM(next_fetch_ts IS NOT NULL AND obs_ts IS NULL) unmeasured
+    FROM tokens GROUP BY launchpad, day, hr`, []);
+  const byCohort = {};
+  for (const r of cl) (byCohort[r.launchpad + '|' + r.day] ||= []).push(r);
+  const sum = (rows, k) => rows.reduce((a, r) => a + (r[k] || 0), 0);
+  const mn = (rows, k) => { const v = rows.map(r => r[k]).filter(x => x != null); return v.length ? Math.min(...v) : null; };
+  const mx = (rows, k) => { const v = rows.map(r => r[k]).filter(x => x != null); return v.length ? Math.max(...v) : null; };
 
+  const cohorts = await db.all('SELECT * FROM cohorts ORDER BY day, launchpad', []);
   for (const c of cohorts) {
     if (c.status === 'skipped') continue;
-    const pc = pcMap[c.launchpad + '|' + c.day] || {};
-    const lp = LP[c.launchpad];
+    const rows = byCohort[c.launchpad + '|' + c.day] || [];
+    const tracked = sum(rows, 'n');
     const est = c.mode === 'sample' && c.frame_seconds ? Math.round(c.pools_found * DAY / c.frame_seconds) : c.pools_found;
-    const day = {};
-    for (const n of DAY_MARKS) {
-      const k = pc['k' + n] || 0, a = pc['a' + n] || 0;
-      day[n] = { known: k, alive: a, complete: pc.tracked > 0 && k === pc.tracked, ...(k ? wilson(a, k) : {}) };
+    const alive = {};
+    for (const a of AGES_H) {
+      const k = sum(rows, 'k' + a), al = sum(rows, 'a' + a);
+      alive[a] = { known: k, alive: al, complete: tracked > 0 && k === tracked, ...(k ? wilson(al, k) : {}) };
     }
-    const lq = {};
-    for (const [m, r] of Object.entries(liqMap[c.launchpad + '|' + c.day] || {})) lq[m] = { n: r.n, k: r.k, p: r.n ? r.k / r.n : null, taken_from: r.t0, taken_to: r.t1, age_min_h: r.age_min, age_max_h: r.age_max };
+    const liquidity = {};
+    for (const m of DEF.milestones) { const n = sum(rows, `l${m}n`); if (n) liquidity[m] = { n, k: sum(rows, `l${m}k`), p: sum(rows, `l${m}k`) / n, age_min_h: mn(rows, `l${m}amin`), age_max_h: mx(rows, `l${m}amax`) }; }
     out.cohorts.push({
-      launchpad: c.launchpad, day: c.day, mode: c.mode, status: c.status,
+      launchpad: c.launchpad, day: c.day, mode: c.mode, status: c.status, window_rule: c.window_rule,
       windows: c.windows_total, windows_done: c.windows_done, frame_seconds: c.frame_seconds,
-      pools_found: c.pools_found, tokens_found: c.tokens_found, launches_est: est, launches_is_estimate: c.mode === 'sample',
-      tracked: pc.tracked || 0, ohlcv_fetched: pc.fetched || 0, first_obs: pc.first_obs, last_obs: pc.last_obs,
-      alive: day, liquidity: lq,
-      graduation: lp?.curve ? { known: pc.grad_known || 0, graduated: pc.grad_n || 0, by_day1: pc.grad1 || 0, by_day1_known: pc.grad1_known || 0, instant: pc.grad_instant || 0 } : null,
+      pools_found: c.pools_found, launches_est: est, launches_is_estimate: c.mode === 'sample',
+      tracked, ohlcv_fetched: sum(rows, 'fetched'), first_obs: mn(rows, 'o0'), last_obs: mx(rows, 'o1'), next_measure_ts: mn(rows, 'nf'),
+      fully_measured: tracked > 0 && sum(rows, 'fetched') === tracked,
+      alive, liquidity, two_pools: sum(rows, 'two_pools'), fine_n: sum(rows, 'fine_n'),
+      graduation: LP[c.launchpad]?.curve ? { known: sum(rows, 'grad_known'), graduated: sum(rows, 'grad_n'), by_day1: sum(rows, 'grad1'), by_day1_known: sum(rows, 'grad1_known'), instant: sum(rows, 'grad_instant') } : null,
     });
   }
 
-  // ---- Kaplan-Meier per launchpad and threshold
+  // ---- scans 2-4: Kaplan-Meier per launchpad and threshold (grouped counts)
   const kmRows = {};
   for (const thr of DEF.thresholds) {
     const rows = await db.all(`SELECT launchpad, gap${thr} ev,
-        CASE WHEN gap${thr}=1 THEN ${CEIL(`life${thr}_h`)} ELSE CAST(${AGE_OBS_H} - ${DEF.dormantHours} AS INTEGER) END t,
-        COUNT(*) n
-      FROM tokens WHERE in_sample=1 AND obs_ts IS NOT NULL AND life${thr}_h IS NOT NULL GROUP BY launchpad, ev, t`, []);
+        CASE WHEN gap${thr}=1 THEN CAST(life${thr}_h AS INTEGER) ELSE CAST(${AGE_OBS_H} - ${DEF.dormantHours} AS INTEGER) END t, COUNT(*) n
+      FROM tokens WHERE obs_ts IS NOT NULL AND life${thr}_h IS NOT NULL GROUP BY launchpad, ev, t`, []);
     for (const r of rows) {
       const g = ((kmRows[thr] ||= {})[r.launchpad] ||= {});
       const e = (g[r.t] ||= { t: r.t, d: 0, c: 0 });
       if (r.ev) e.d += r.n; else e.c += r.n;
     }
   }
-  const lpAgg = Object.fromEntries((await db.all(`SELECT launchpad, COUNT(*) tracked, SUM(obs_ts IS NOT NULL) fetched,
-      SUM(life100_h IS NOT NULL AND life100_h = 0) never100, SUM(gap100 IS NOT NULL) n100,
-      SUM(grad IS NOT NULL) grad_known, SUM(grad=1) grad_n, SUM(grad=1 AND grad_ts - created_ts <= 60) grad_instant,
-      SUM(grad=1 AND grad_ts - created_ts <= 600) grad_10m, SUM(grad=1 AND snap_reserve < 100) grad_lowliq, SUM(grad=1 AND snap_reserve >= 10000) grad_liq10k,
-      SUM(grad=1 AND grad_ts - created_ts <= 86400) grad1, SUM(grad IS NOT NULL AND (snap_ts - created_ts >= 86400 OR (grad=1 AND grad_ts - created_ts <= 86400))) grad1_known,
-      MIN(created_ts) first_created, MAX(created_ts) last_created, MIN(obs_ts) first_obs, MAX(obs_ts) last_obs
-    FROM tokens WHERE in_sample=1 GROUP BY launchpad`, [])).map(r => [r.launchpad, r]));
-  const medFirst = {};
-  for (const lp of LAUNCHPADS) {
-    const rows = await db.all('SELECT first24_vol v FROM tokens WHERE in_sample=1 AND launchpad=? AND first24_vol IS NOT NULL ORDER BY first24_vol', [lp.id]);
-    medFirst[lp.id] = rows.length ? rows[Math.floor((rows.length - 1) / 2)].v : null;
-  }
-  const liqLp = await db.all(`SELECT t.launchpad, s.milestone, COUNT(*) n, SUM(s.reserve_usd >= ${DEF.liquidReserveUsd} AND s.vol24 >= ${DEF.liquidVol24Usd}) k, MIN(s.age_h) amin, MAX(s.age_h) amax, MAX(s.taken_ts) t1
-    FROM snapshots s JOIN tokens t ON t.address=s.address WHERE t.in_sample=1 GROUP BY t.launchpad, s.milestone`, []);
 
   for (const lp of LAUNCHPADS) {
-    const agg = lpAgg[lp.id];
+    const lrows = cl.filter(r => r.launchpad === lp.id);
     const cs = out.cohorts.filter(c => c.launchpad === lp.id);
-    const entry = { id: lp.id, name: lp.name, color: lp.color, mode: lp.mode, cohorts: cs.length, tracked: agg?.tracked || 0, ohlcv_fetched: agg?.fetched || 0 };
+    const tracked = sum(lrows, 'n');
+    const entry = { id: lp.id, name: lp.name, color: lp.color, mode: lp.mode, cohorts: cs.length, tracked, ohlcv_fetched: sum(lrows, 'fetched') };
     const sampledDays = cs.filter(c => c.windows_done >= c.windows && c.windows > 0);
     entry.launches_per_day = sampledDays.length ? Math.round(sampledDays.reduce((a, c) => a + c.launches_est, 0) / sampledDays.length) : null;
     entry.launches_is_estimate = lp.mode === 'sample';
+    entry.first_created = mn(lrows, 'c0'); entry.last_created = mx(lrows, 'c1');
     entry.km = {};
     for (const thr of DEF.thresholds) {
       const grouped = Object.values(kmRows[thr]?.[lp.id] || {});
@@ -106,46 +104,73 @@ export async function computeStats(db, nowTs = Math.floor(Date.now() / 1000)) {
         const st = survivalAt(km, h);
         if (st) pts[h] = { s: round(st.s), lo: round(st.lo), hi: round(st.hi), at_risk: grouped.filter(g => g.t >= h).reduce((a, g) => a + g.d + (g.t > 0 ? g.c : 0), 0) };
       }
-      entry.km[thr] = { n: km.n, events: km.events, max_t: km.maxT, median_h: medianSurvival(km), points: pts,
+      // median life among tokens still alive at 1h: smallest t with S(t) <= S(1)/2
+      const s1 = survivalAt(km, 1)?.s;
+      const cond = s1 ? km.steps.find(x => x.t > 1 && x.s <= s1 / 2) : null;
+      // 90th percentile of lifetime: smallest t with S(t) <= 0.1
+      const p90 = km.steps.find(x => x.s <= 0.1);
+      entry.km[thr] = { n: km.n, events: km.events, max_t: km.maxT, median_h: medianSurvival(km), median_h_given_1h: cond ? cond.t : null, alive_1h: s1 ?? null, p90_h: p90 ? p90.t : null, points: pts,
         steps: thr === DEF.activityUsdPerHour ? km.steps.filter(s => s.t <= 720).map(s => [s.t, round(s.s), round(s.lo), round(s.hi)]) : undefined };
     }
-    // pooled share alive at day N over cohorts whose day-N status is fully known (exact, reproducible proportion)
-    entry.day = {};
-    for (const n of DAY_MARKS) {
-      const full = cs.filter(c => c.alive[n]?.complete && c.windows_done >= c.windows);
-      const k = full.reduce((a, c) => a + c.alive[n].alive, 0), nn = full.reduce((a, c) => a + c.alive[n].known, 0);
-      entry.day[n] = nn ? { ...wilson(k, nn), cohorts: full.map(c => c.day) } : null;
+    // share alive at age A, pooled over cohorts whose status at A is fully known; cluster-aware 95% CI
+    entry.ages = {};
+    for (const a of AGES_H) {
+      const full = cs.filter(c => c.alive[a]?.complete && c.windows_done >= c.windows);
+      if (!full.length) { entry.ages[a] = null; continue; }
+      const days = new Set(full.map(c => c.day));
+      const clusters = lrows.filter(r => days.has(r.day)).map(r => ({ k: r['a' + a], n: r['k' + a] }));
+      const byDay = full.map(c => ({ day: c.day, k: c.alive[a].alive, n: c.alive[a].known }));
+      entry.ages[a] = { ...clusterWilson(clusters), cohorts: [...days].sort(), by_day: byDay, ...dayStability(byDay) };
     }
-    // first-hour survival: share with a qualifying trading hour ending > 1h after launch, over all tokens with known status at 1h
-    entry.hour1 = null;
-    {
-      const r = await db.all(`SELECT SUM(${knownAt(100, 1)}) k, SUM(${aliveAt(100, 1)}) a FROM tokens WHERE in_sample=1 AND launchpad=? AND obs_ts IS NOT NULL`, [lp.id]);
-      if (r[0]?.k) entry.hour1 = wilson(r[0].a, r[0].k);
-    }
-    entry.never_traded_100 = agg?.n100 ? wilson(agg.never100, agg.n100) : null;
-    entry.median_first24_vol = medFirst[lp.id];
-    entry.graduation = lp.curve && agg?.grad_known ? { known: agg.grad_known, graduated: agg.grad_n, share: agg.grad_n / agg.grad_known, by_day1: agg.grad1_known ? wilson(agg.grad1, agg.grad1_known) : null, instant: agg.grad_instant, instant_share_of_grads: agg.grad_n ? agg.grad_instant / agg.grad_n : null, within10m: agg.grad_10m, low_liquidity_now: agg.grad_lowliq, liquid10k_now: agg.grad_liq10k } : null;
-    entry.liquidity = Object.fromEntries(liqLp.filter(r => r.launchpad === lp.id).map(r => [r.milestone, { n: r.n, k: r.k, ...wilson(r.k, r.n), age_min_h: r.amin, age_max_h: r.amax, taken_to: r.t1 }]));
-    entry.first_created = agg?.first_created; entry.last_created = agg?.last_created;
+    entry.hour1 = entry.ages[1];
+    entry.day = { 1: entry.ages[24], 3: entry.ages[72], 7: entry.ages[168], 14: entry.ages[336], 30: entry.ages[720] };
+    const d1 = entry.ages[24];
+    entry.rank = { ok: !!d1 && d1.n >= DEF.rankMinN && d1.cohorts.length >= DEF.rankMinCohorts, n: d1?.n || 0, cohorts: d1?.cohorts.length || 0, key: d1?.lo ?? null };
+    const n100 = sum(lrows, 'n100');
+    entry.never_traded_100 = n100 ? wilson(sum(lrows, 'never100'), n100) : null;
+    const g = k => sum(lrows, k);
+    entry.graduation = lp.curve && g('grad_known') ? {
+      known: g('grad_known'), graduated: g('grad_n'), share: g('grad_n') / g('grad_known'),
+      by_day1: g('grad1_known') ? clusterWilson(lrows.map(r => ({ k: r.grad1, n: r.grad1_known }))) : null,
+      instant: g('grad_instant'), instant_share_of_grads: g('grad_n') ? g('grad_instant') / g('grad_n') : null,
+      within10m: g('grad_10m'), low_liquidity_now: g('grad_lowliq'), liquid10k_now: g('grad_liq10k'),
+      first_day: cs[0]?.day, last_day: cs.at(-1)?.day,
+    } : null;
+    entry.measure = { two_pools: g('two_pools'), fine: g('fine_n') };
+    entry.liquidity = {};
+    for (const m of DEF.milestones) { const n = g(`l${m}n`); if (n) entry.liquidity[m] = { ...wilson(g(`l${m}k`), n), age_min_h: mn(lrows, `l${m}amin`), age_max_h: mx(lrows, `l${m}amax`) }; }
     out.launchpads.push(entry);
   }
 
-  // ---- on-chain (Solana RPC) correlation
-  const oc = await db.all(`SELECT launchpad, COUNT(*) n, SUM(mint_auth=1) mint_on, SUM(freeze_auth=1) freeze_on,
-      AVG(top10_pct) avg_top10 FROM tokens WHERE rpc_ts IS NOT NULL AND rpc_err IS NULL GROUP BY launchpad`, []);
-  const buckets = [[0, 10], [10, 20], [20, 35], [35, 101]];
-  const bk = await db.all(`SELECT CASE ${buckets.map(([a, b], i) => `WHEN top10_pct >= ${a} AND top10_pct < ${b} THEN ${i}`).join(' ')} END b,
-      COUNT(*) n, SUM(${knownAt(100, 24)}) k1, SUM(${aliveAt(100, 24)}) a1, SUM(${knownAt(100, 72)}) k3, SUM(${aliveAt(100, 72)}) a3,
-      SUM(mint_auth=1) mint_on, SUM(freeze_auth=1) freeze_on
-    FROM tokens WHERE rpc_ts IS NOT NULL AND rpc_err IS NULL AND obs_ts IS NOT NULL GROUP BY b ORDER BY b`, []);
-  const auth = await db.all(`SELECT (mint_auth=1 OR freeze_auth=1) any_auth, COUNT(*) n, SUM(${knownAt(100, 24)}) k1, SUM(${aliveAt(100, 24)}) a1
-    FROM tokens WHERE rpc_ts IS NOT NULL AND rpc_err IS NULL AND obs_ts IS NOT NULL GROUP BY any_auth`, []);
-  const ages = await db.all(`SELECT MIN((rpc_ts-created_ts)/3600.0) amin, MAX((rpc_ts-created_ts)/3600.0) amax, MIN(rpc_ts) t0, MAX(rpc_ts) t1, COUNT(*) n FROM tokens WHERE rpc_ts IS NOT NULL AND rpc_err IS NULL`, []);
+  // ---- scan 5: on-chain subsample (Solana RPC)
+  const oc = await db.all(`SELECT launchpad, mint_auth, freeze_auth, top10_pct, pda_pct, holders_n, rpc_ts, created_ts,
+      ${knownAt(100, 24)} k1, ${aliveAt(100, 24)} a1 FROM tokens WHERE rpc_ts IS NOT NULL AND rpc_err IS NULL`, []);
+  const median = v => { if (!v.length) return null; const s = [...v].sort((a, b) => a - b); const i = (s.length - 1) / 2; return (s[Math.floor(i)] + s[Math.ceil(i)]) / 2; };
+  // Supply location: share held by program-owned (off-curve) accounts such as the bonding curve and pool vaults.
+  // Top-10 wallets as a share of the supply OUTSIDE those accounts, only where at least 1% of supply is outside.
+  const CIRC_MIN = 1;
+  const circ = r => 100 - r.pda_pct >= CIRC_MIN ? Math.min(100, r.top10_pct * 100 / (100 - r.pda_pct)) : null;
+  const perLp = LAUNCHPADS.map(lp => {
+    const rs = oc.filter(r => r.launchpad === lp.id);
+    if (!rs.length) return null;
+    const cv = rs.map(circ).filter(x => x != null);
+    const back = rs.filter(r => 100 - r.pda_pct < CIRC_MIN).length;
+    return { launchpad: lp.id, n: rs.length, mint_on: rs.filter(r => r.mint_auth).length, freeze_on: rs.filter(r => r.freeze_auth).length,
+      in_programs: { ...wilson(back, rs.length) }, median_program_share: round(median(rs.map(r => r.pda_pct)), 2),
+      median_top10_circ: round(median(cv), 2), n_circ: cv.length };
+  }).filter(Boolean);
+  const buckets = [[0, 50], [50, 80], [80, 95], [95, 100.01]];
+  const bk = buckets.map(([a, b]) => {
+    const rs = oc.filter(r => { const c = circ(r); return c != null && c >= a && c < b && r.k1; });
+    return { range: [a, Math.min(100, b)], n: rs.length, day1: rs.length ? wilson(rs.filter(r => r.a1).length, rs.length) : null };
+  });
+  const backAll = oc.filter(r => r.k1 && 100 - r.pda_pct < CIRC_MIN), outAll = oc.filter(r => r.k1 && 100 - r.pda_pct >= CIRC_MIN);
+  const supplyVsSurvival = { back: backAll.length ? wilson(backAll.filter(r => r.a1).length, backAll.length) : null, out: outAll.length ? wilson(outAll.filter(r => r.a1).length, outAll.length) : null };
   out.onchain = {
-    per_launchpad: oc.map(r => ({ ...r, avg_top10: round(r.avg_top10, 2) })),
-    top10_buckets: bk.filter(r => r.b !== null).map(r => ({ range: buckets[r.b], n: r.n, day1: r.k1 ? wilson(r.a1, r.k1) : null, day3: r.k3 ? wilson(r.a3, r.k3) : null })),
-    authority: auth.map(r => ({ any_authority: !!r.any_auth, n: r.n, day1: r.k1 ? wilson(r.a1, r.k1) : null })),
-    measured: ages[0] || null,
+    per_launchpad: perLp,
+    circ_buckets: bk, circ_min_pct: CIRC_MIN, supply_vs_survival: supplyVsSurvival,
+    authority: { n: oc.length, mint_on: oc.filter(r => r.mint_auth).length, freeze_on: oc.filter(r => r.freeze_auth).length },
+    measured: oc.length ? { t0: Math.min(...oc.map(r => r.rpc_ts)), t1: Math.max(...oc.map(r => r.rpc_ts)), amin: Math.min(...oc.map(r => (r.rpc_ts - r.created_ts) / 3600)), amax: Math.max(...oc.map(r => (r.rpc_ts - r.created_ts) / 3600)), n: oc.length } : null,
   };
   out.totals = {
     tracked: out.launchpads.reduce((a, l) => a + l.tracked, 0),
@@ -160,7 +185,7 @@ function round(x, d = 4) { return x == null ? null : Math.round(x * 10 ** d) / 1
 
 // Token list for one cohort (drill-down).
 export async function cohortTokens(db, launchpad, day) {
-  return db.all(`SELECT address, pool, created_ts, name, quote, first_reserve, obs_ts, life100_h, gap100, life10_h, gap10, first24_vol, peak_hour_vol,
-      grad, grad_ts, grad_pool, snap_ts, snap_reserve, snap_vol24, snap_top_dex, mint_auth, freeze_auth, top10_pct, rpc_ts
-    FROM tokens WHERE launchpad=? AND day=? AND in_sample=1 ORDER BY COALESCE(life100_h, -1) DESC, created_ts LIMIT 1000`, [launchpad, day]);
+  return db.all(`SELECT address, pool, created_ts, name, quote, obs_ts, life100_h, gap100, first24_vol, pools_used, fine,
+      grad, grad_ts, grad_pool, snap_ts, snap_reserve, snap_top_dex, mint_auth, freeze_auth, top10_pct, pda_pct, rpc_ts, next_fetch_ts
+    FROM tokens WHERE launchpad=? AND day=? ORDER BY COALESCE(life100_h, -1) DESC, created_ts LIMIT 1000`, [launchpad, day]);
 }
