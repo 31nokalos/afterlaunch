@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Afterlaunch — what happens to Solana tokens after launch?</title>
+<meta name="description" content="Survival rates of new Solana tokens by launchpad: how many are still trading after 1 hour, 1 day, 1 week. Built on CoinGecko on-chain data and Solana RPC.">
+<meta property="og:title" content="Afterlaunch — what happens after launch?">
+<meta property="og:description" content="Survival curves for pump.fun, Meteora DBC, Raydium LaunchLab, Bags, LetsBonk and more. Every number with n, CI and method.">
+<meta property="og:image" content="https://afterlaunch.zuhause-server.workers.dev/og/pump-fun.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23111110'/><path d='M5 8 H11 V14 H17 V20 H23 V26 H27' stroke='%233987e5' stroke-width='3' fill='none'/></svg>">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/"><svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#1f1f1d"/><path d="M5 8 H11 V14 H17 V20 H23 V26 H27" stroke="#3987e5" stroke-width="3" fill="none"/></svg>Afterlaunch</a>
+  <nav><a href="#leaderboard">Leaderboard</a><a href="#curves">Survival curves</a><a href="#cohorts">Cohorts</a><a href="#onchain">On-chain check</a><a href="#card">Share</a><a href="#method">Method</a></nav>
+</header>
+
+<main>
+<section class="hero">
+  <p class="eyebrow">Solana launchpads · live cohort tracking</p>
+  <h1>What happens after launch?</h1>
+  <p class="lede">Thousands of tokens launch on Solana every hour. Afterlaunch follows random cohorts of them from the moment they appear and measures how many are <b>still trading</b> an hour, a day and a week later — per launchpad, with sample sizes, confidence intervals and the exact method.</p>
+  <div id="headline" class="headline" aria-live="polite"><div class="skeleton">Loading live data…</div></div>
+  <p class="attrib">On-chain data provided by <a href="https://www.geckoterminal.com/?utm_source=afterlaunch&utm_medium=referral" target="_blank" rel="noopener">GeckoTerminal</a> · Powered by <a href="https://www.coingecko.com/en/api?utm_source=afterlaunch&utm_medium=referral" target="_blank" rel="noopener">CoinGecko API</a> · Solana mainnet RPC · <span id="stamp"></span></p>
+</section>
+
+<section id="leaderboard">
+  <h2>Launchpad leaderboard</h2>
+  <p class="sub">Share of launched tokens still trading (≥ $<span class="thr">100</span> volume in an hour) at each age. Pooled over cohorts whose status at that age is fully known. Hover a cell for n and 95% CI; <i>pending</i> means no cohort is old enough yet.</p>
+  <div class="tablewrap"><table id="lb" class="lb"></table></div>
+  <p class="note" id="lbnote"></p>
+</section>
+
+<section id="curves">
+  <div class="sechead">
+    <div><h2>Survival curves</h2>
+    <p class="sub">Kaplan–Meier estimate of the share of tokens still alive at each age (log time axis). Young cohorts are right-censored, so curves stop where the data stops — nothing is extrapolated.</p></div>
+    <div class="controls">
+      <label>Activity threshold
+        <select id="thrSel"><option value="10">≥ $10 / hour</option><option value="100" selected>≥ $100 / hour</option><option value="1000">≥ $1,000 / hour</option></select>
+      </label>
+      <label><input type="checkbox" id="ciChk" checked> 95% band for focused launchpad</label>
+    </div>
+  </div>
+  <div class="chartcard">
+    <div id="legend" class="legend" role="group" aria-label="Launchpads"></div>
+    <div id="km" class="km"></div>
+    <details class="tableview"><summary>Table view</summary><div id="kmtable" class="tablewrap"></div></details>
+  </div>
+</section>
+
+<section id="cohorts">
+  <h2>Daily launch cohorts</h2>
+  <p class="sub">One row per launchpad and UTC launch day. Click a row to drill into the individual tokens.</p>
+  <div class="controls"><label>Launchpad <select id="cohortLp"></select></label></div>
+  <div class="tablewrap"><table id="cohortTable" class="ct"></table></div>
+  <div id="drill" class="drill" hidden></div>
+</section>
+
+<section id="onchain">
+  <h2>On-chain check (Solana RPC)</h2>
+  <p class="sub">For a 1-in-4 random subsample we read the mint account and every token account straight from Solana mainnet: is the mint or freeze authority still enabled, how many holders are there, and how much of the supply sits in the ten largest <i>wallets</i> (owner key on the ed25519 curve — bonding curves and pool vaults are program-derived addresses and are excluded).</p>
+  <div id="oc" class="ocgrid"></div>
+</section>
+
+<section id="card">
+  <h2>Share a finding</h2>
+  <p class="sub">Every card is a live PNG rendered by the Worker from the current numbers, with n and the definition printed on it.</p>
+  <div class="sharegrid">
+    <div>
+      <div class="controls">
+        <label>Launchpad <select id="cardLp"></select></label>
+        <label>Metric <select id="cardMetric"><option value="">best available</option><option value="hour1">still trading after 1 hour</option><option value="day1">still trading after 24 hours</option><option value="day3">still trading after 3 days</option><option value="day7">still trading after 7 days</option><option value="grad">graduated within 24h</option></select></label>
+      </div>
+      <img id="cardImg" class="cardimg" alt="Share card" width="1200" height="630">
+    </div>
+    <div class="sharebox">
+      <a id="dlBtn" class="btn" download>Download PNG</a>
+      <button id="copyLink" class="btn">Copy share link</button>
+      <a id="xBtn" class="btn" target="_blank" rel="noopener">Post on X</a>
+      <h3>Embed the live chart</h3>
+      <p class="sub">For writers: paste this into your article. It updates with the data and carries the attribution.</p>
+      <textarea id="embedCode" readonly rows="4"></textarea>
+      <button id="copyEmbed" class="btn small">Copy embed code</button>
+    </div>
+  </div>
+</section>
+
+<section id="method" class="method">
+  <h2>Method, definitions and caveats</h2>
+  <div id="methodBody"></div>
+</section>
+</main>
+
+<footer>
+  <p>On-chain data provided by <a href="https://www.geckoterminal.com/?utm_source=afterlaunch&utm_medium=referral" target="_blank" rel="noopener">GeckoTerminal</a> · Powered by <a href="https://www.coingecko.com/en/api?utm_source=afterlaunch&utm_medium=referral" target="_blank" rel="noopener">CoinGecko API</a>. Afterlaunch is an independent project, not affiliated with or endorsed by CoinGecko or any launchpad. Not financial advice.</p>
+  <p><a href="/api/stats">Raw stats JSON</a> · <a href="/api/health">Pipeline health</a></p>
+</footer>
+<div id="tip" class="tip" role="tooltip" hidden></div>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

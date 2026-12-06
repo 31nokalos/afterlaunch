@@ -1,0 +1,7 @@
+node_modules/
+.cache/
+.env
+.dev.vars
+.wrangler/
+video/raw/
+*.log

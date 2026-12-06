@@ -1,0 +1,24 @@
+name = "afterlaunch"
+main = "src/worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api/*", "/og/*", "/card/*", "/embed"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "afterlaunch"
+database_id = "5bf5ee44-e6df-4bc8-8af6-66ff90742524"
+migrations_dir = "migrations"
+
+[triggers]
+crons = [] # CRON_PLACEHOLDER
+
+[observability]
+enabled = true
+
+# Secrets (never committed): CG_KEY (CoinGecko API key), ADMIN_TOKEN (optional, for POST /api/admin/run)
+# Optional var: SOLANA_RPC (defaults to https://api.mainnet-beta.solana.com)
