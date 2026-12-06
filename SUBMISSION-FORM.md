@@ -2,7 +2,7 @@
 
 - Live: https://afterlaunch.zuhause-server.workers.dev
 - Repo (public): https://github.com/31nokalos/afterlaunch
-- Demo video: `video/afterlaunch-demo-v2.mp4` (not in git, not uploaded yet)
+- Demo video: `video/afterlaunch-demo-v2.mp4` (2:30, 1920x1080, voice-over + captions; not in git, not uploaded yet)
 
 ## Project name and one-line pitch
 

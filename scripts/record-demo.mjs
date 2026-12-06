@@ -20,22 +20,23 @@ fs.mkdirSync(RAW, { recursive: true });
 // ---------- narration from live numbers
 const S = await (await fetch(SITE + '/api/stats')).json();
 const L = Object.fromEntries(S.launchpads.map(l => [l.id, l]));
-const pc = p => p == null ? 'n/a' : p < 0.1 ? (p * 100).toFixed(1) + '%' : Math.round(p * 100) + '%';
-const say = p => p == null ? 'n/a' : (p < 0.1 ? (p * 100).toFixed(1) : Math.round(p * 100)) + ' percent';
+const pc = (p, d) => p == null ? 'n/a' : (p < 0.1 || d ? (p * 100).toFixed(1) : Math.round(p * 100)) + '%';
+const say = (p, d) => p == null ? 'n/a' : (p < 0.1 || d ? (p * 100).toFixed(1) : Math.round(p * 100)) + ' percent';
 const n = x => Number(x).toLocaleString('en-US');
 const dm = d => new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' });
 const ds = d => new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 const pf = L['pump-fun'], md = L['meteora-dbc'];
 const ranked = S.launchpads.filter(l => l.rank?.ok).sort((a, b) => b.rank.key - a.rank.key);
 const best = ranked[0];
+const prov = best ? null : S.launchpads.filter(l => l.day?.[1]?.n >= 100).sort((a, b) => b.day[1].lo - a.day[1].lo)[0];
 const pfIn = S.onchain.per_launchpad.find(r => r.launchpad === 'pump-fun');
 const h1 = pf.hour1, d1 = pf.day[1];
 const scenes = [
   { id: 'intro', text: `Thousands of tokens launch on Solana every hour. If you trade them, research them or write about them, the first question is the base rate: how many are still trading a day later, and does the launchpad matter? Afterlaunch answers that with CoinGecko's on-chain data.` },
-  { id: 'headline', cap: `${pc(1 - h1.p)} of sampled pump.fun launches never traded again after their first hour`, sub: `n = ${n(h1.n)} · launch days ${ds(h1.cohorts[0])}–${ds(h1.cohorts.at(-1))} · only ${pc(d1.p)} still trading after 24 h (${d1.k} of ${n(d1.n)})`,
-    text: `Here is the base rate. ${say(1 - h1.p)} of sampled pump.fun launches never had another hour with a hundred dollars of volume after their first hour. Only ${say(d1.p)}, ${d1.k} of ${n(d1.n)}, were still trading 24 hours after launch.` },
+  { id: 'headline', cap: `${pc(1 - h1.p, 1)} of sampled pump.fun launches never traded again after their first hour`, sub: `n = ${n(h1.n)} · launch days ${ds(h1.cohorts[0])}–${ds(h1.cohorts.at(-1))} · only ${pc(d1.p)} still trading after 24 h (${d1.k} of ${n(d1.n)})`,
+    text: `Here is the base rate. ${say(1 - h1.p, 1)} of sampled pump.fun launches never had another hour with a hundred dollars of volume after their first hour. Only ${say(d1.p)}, ${d1.k} of ${n(d1.n)}, were still trading 24 hours after launch.` },
   { id: 'leaderboard', cap: 'Ranked by the lower end of the 95% interval, only with n ≥ 100 over ≥ 3 full launch days', sub: 'every cell: k of n, launch days, per-day breakdown and a cluster-adjusted interval',
-    text: `The leaderboard compares launchpads. It ranks them by the lower end of the confidence interval, and only once a launchpad has at least a hundred tokens over three fully measured launch days, so a small, lucky sample cannot top the table. ${best ? `Right now ${best.name} ranks first at 24 hours, with ${say(best.day[1].p)}.` : ''}${best?.day[1].unstable ? ` But its per-day numbers disagree, so the site flags it as fragile instead of headlining it.` : ''}` },
+    text: `The leaderboard compares launchpads. It ranks them by the lower end of the confidence interval, and only once a launchpad has at least a hundred tokens over three fully measured launch days, so a small, lucky sample cannot top the table. ${best ? `Right now ${best.name} ranks first at 24 hours, with ${say(best.day[1].p)}.` : ''}${best?.day[1].unstable ? ` But its per-day numbers disagree, so the site flags it as fragile instead of headlining it.` : ''}${prov ? ` Nobody qualifies yet. ${prov.name} has the highest 24-hour share so far, ${say(prov.day[1].p)}, but over only ${prov.day[1].cohorts.length} launch days, ${prov.day[1].by_day.map(b => say(b.k / b.n)).join(' and ')}, so it is shown as provisional, with its per-day numbers.` : ''}` },
   { id: 'grad', cap: `Graduation is not survival: ${pc(md.graduation.by_day1.p)} of Meteora DBC launches “graduate” within 24 h`, sub: `${n(md.graduation.within10m)} of ${n(md.graduation.graduated)} within 10 minutes · only ${pc(md.day[1]?.p)} still trading after 24 h`,
     text: `Graduation is not survival. On Meteora DBC, ${say(md.graduation.by_day1.p)} of launches graduate within a day, most of them within ten minutes, yet only ${say(md.day[1]?.p)} are still trading 24 hours later.` },
   { id: 'megafilter', cap: 'Discovery: megafilter lists every new pool until ~7 days old, then drops inactive ones', sub: 'sampling older days would only see survivors, so each launch day is sampled while it is young',
@@ -43,7 +44,7 @@ const scenes = [
   { id: 'method', cap: 'Measured from each token’s own launch, on its bonding curve and its graduation pool', sub: '5-minute candles for the first 25 hours · Kaplan–Meier with censoring · cluster-adjusted intervals',
     text: `Each token is measured from its own launch time, with five-minute candles for the first day, and on both its bonding curve and its graduation pool, so trading after migration counts. The curves are Kaplan-Meier with censoring, and nothing is extrapolated.` },
   { id: 'drill', cap: 'Drill into any launch day: every token, its lifetime, and links to check it', sub: 'GeckoTerminal pool and Solana Explorer mint for each token',
-    text: `You can drill into any launch day and check every single token on GeckoTerminal and Solana Explorer.` },
+    text: `You can drill into any launch day: every token with its lifetime, the pools it was measured on, and links to check it yourself on GeckoTerminal and Solana Explorer.` },
   { id: 'onchain', cap: `On Solana mainnet: for ${pc(pfIn?.in_programs?.p)} of sampled pump.fun mints, the supply was back in the bonding curve`, sub: 'read with getProgramAccounts days after launch · nobody holds these tokens any more',
     text: `Reading Solana mainnet directly shows how complete the death is: for ${say(pfIn?.in_programs?.p)} of sampled pump.fun tokens, practically the entire supply was back in the bonding curve. Nobody holds them any more.` },
   { id: 'share', cap: 'Share a number as a card, with n, dates and the definition printed on it', sub: 'or embed the live chart in an article · attribution travels with it',
@@ -84,7 +85,7 @@ async function ensure() {
 async function cap(t, s = '') { await ensure(); await page.evaluate(([t, s]) => { let c = document.getElementById('demo-cap'); if (!c) { c = document.createElement('div'); c.id = 'demo-cap'; document.body.appendChild(c); } c.style.display = t ? 'block' : 'none'; c.innerHTML = t + (s ? `<small>${s}</small>` : ''); }, [t, s]); }
 async function titleCard(html) { await ensure(); await page.evaluate(h => { const d = document.createElement('div'); d.id = 'demo-title'; d.innerHTML = h; document.body.appendChild(d); }, html); }
 async function untitle() { await page.evaluate(() => { const d = document.getElementById('demo-title'); if (d) { d.style.opacity = 0; setTimeout(() => d.remove(), 600); } }); }
-async function scrollTo(sel, off = -90) { await page.evaluate(([s, o]) => { const el = document.querySelector(s); window.scrollTo({ top: el.getBoundingClientRect().top * 1 + scrollY + o, behavior: 'smooth' }); }, [sel, off]); await wait(1000); }
+async function scrollTo(sel, off = -90) { await page.evaluate(([s, o]) => { const el = document.querySelector(s); window.scrollTo({ top: el.getBoundingClientRect().top * 1 + scrollY + o, behavior: 'smooth' }); }, [sel, off]); await wait(1500); }
 async function hover(sel, i = 0) { const b = await page.locator(sel).nth(i).boundingBox(); if (b) await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 12 }); }
 // run a scene: start its narration clock, perform actions, then hold until the narration is over (+ pause)
 async function scene(id, actions) {
