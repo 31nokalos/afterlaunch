@@ -7,8 +7,7 @@
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "dev": "npx -y wrangler@4 dev --port 8795",
-    "build": "cp src/core/solana.js public/lib/solana.js",
-    "deploy": "npm run build && npx -y wrangler@4 deploy",
+    "deploy": "npx -y wrangler@4 deploy",
     "onchain": "node scripts/onchain-batch.mjs",
     "backfill": "node scripts/local-run.mjs"
   },

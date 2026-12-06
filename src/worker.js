@@ -6,6 +6,7 @@ import { LP } from './core/config.js';
 import { renderCardPng, cardModel } from './card.js';
 
 const SITE = 'https://afterlaunch.zuhause-server.workers.dev';
+const ACTION_HEADERS = { 'x-action-version': '2.4', 'x-blockchain-ids': 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp' };
 const DAILY_CG_LIMIT = 6000; // hard stop per UTC day (the key is shared; total budget across the hackathon is ~150k)
 
 function d1(env) {
@@ -127,7 +128,7 @@ export default {
       const metric = url.searchParams.get('metric') || '';
       const model = stats && cardModel(stats, m[1], metric);
       if (!model) return new Response('not found', { status: 404 });
-      const img = `${SITE}/og/${m[1]}.png${metric ? '?metric=' + encodeURIComponent(metric) : ''}`;
+      const img = `${SITE}/og/${m[1]}.png?v=${stats.generated_ts}${metric ? '&metric=' + encodeURIComponent(metric) : ''}`;
       const title = `${model.big} — ${model.line1} ${model.line2}`;
       const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -138,7 +139,21 @@ export default {
 </head><body style="background:#111;color:#eee;font-family:system-ui"><p><a style="color:#9cf" href="/?lp=${esc(m[1])}#card">Open Afterlaunch</a></p><img src="${img}" width="600" alt="${esc(title)}"><p>On-chain data provided by GeckoTerminal · Powered by CoinGecko API</p></body></html>`;
       return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=600' } });
     }
-    if (p === '/embed' || p === '/embed/') return env.ASSETS.fetch(new Request(new URL('/embed.html', url), req));
+    // Solana Action (Blink): a shareable survival card that unfurls in Blink-capable clients.
+    if (p === '/actions.json') return json({ rules: [{ pathPattern: '/card/*', apiPath: '/api/actions/card/*' }, { pathPattern: '/api/actions/**', apiPath: '/api/actions/**' }] }, 3600, ACTION_HEADERS);
+    if ((m = p.match(/^\/api\/actions\/card\/([a-z0-9-]+)$/))) {
+      if (req.method === 'OPTIONS') return new Response(null, { headers: { ...ACTION_HEADERS, 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET,POST,OPTIONS', 'access-control-allow-headers': 'Content-Type, Authorization, Content-Encoding, Accept-Encoding' } });
+      const stats = await getStats(env);
+      const model = stats && cardModel(stats, m[1], url.searchParams.get('metric'));
+      if (!model) return json({ message: 'unknown launchpad' }, 60, ACTION_HEADERS);
+      if (req.method === 'POST') return json({ type: 'external-link', externalLink: `${SITE}/?lp=${m[1]}#leaderboard` }, 0, ACTION_HEADERS);
+      return json({
+        type: 'action', icon: `${SITE}/og/${m[1]}.png?v=${stats.generated_ts}`, title: `${model.big} ${model.line1} ${model.line2}`,
+        description: `${model.foot}. ${model.def} On-chain data provided by GeckoTerminal · Powered by CoinGecko API.`,
+        label: 'Open survival data',
+        links: { actions: [{ type: 'external-link', label: 'Open survival data', href: `/api/actions/card/${m[1]}` }] },
+      }, 300, ACTION_HEADERS);
+    }
     return env.ASSETS.fetch(req);
   },
   async scheduled(event, env, ctx) {

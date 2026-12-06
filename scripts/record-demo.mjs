@@ -11,20 +11,20 @@ fs.rmSync(RAW, { recursive: true, force: true });
 fs.mkdirSync(RAW, { recursive: true });
 
 const browser = await launch();
-const ctx = await browser.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1, recordVideo: { dir: RAW, size: { width: 1920, height: 1080 } } });
+const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, recordVideo: { dir: RAW, size: { width: 1280, height: 720 } } });
 const page = await ctx.newPage();
 const wait = ms => page.waitForTimeout(ms);
 
 const OVERLAY_CSS = `
-#demo-cap{position:fixed;left:50%;bottom:44px;transform:translateX(-50%);z-index:9999;background:rgba(10,10,10,.88);color:#f0efec;
- font:600 30px/1.3 Inter,system-ui,-apple-system,Helvetica,Arial,sans-serif;padding:16px 28px;border-radius:14px;border:1px solid #3a3a36;max-width:1500px;text-align:center;
+#demo-cap{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:9999;background:rgba(10,10,10,.88);color:#f0efec;
+ font:600 21px/1.3 Inter,system-ui,-apple-system,Helvetica,Arial,sans-serif;padding:11px 20px;border-radius:14px;border:1px solid #3a3a36;max-width:1040px;text-align:center;
  box-shadow:0 10px 40px rgba(0,0,0,.6);transition:opacity .3s}
-#demo-cap small{display:block;font-weight:500;font-size:21px;color:#c3c2b7;margin-top:4px}
+#demo-cap small{display:block;font-weight:500;font-size:15px;color:#c3c2b7;margin-top:3px}
 #demo-title{position:fixed;inset:0;z-index:10000;background:#111110;color:#f0efec;display:flex;flex-direction:column;align-items:center;justify-content:center;
  font-family:Inter,system-ui,-apple-system,Helvetica,Arial,sans-serif;text-align:center;transition:opacity .5s}
-#demo-title h1{font-size:92px;margin:0 0 18px;letter-spacing:-2px} #demo-title p{font-size:34px;color:#c3c2b7;margin:6px 0;max-width:1400px}
-#demo-title .k{color:#3987e5;font-weight:700;font-size:26px;letter-spacing:2px;text-transform:uppercase;margin-bottom:24px}
-#demo-cursor{position:fixed;z-index:9998;width:22px;height:22px;border-radius:50%;background:rgba(57,135,229,.35);border:2px solid #3987e5;pointer-events:none;transform:translate(-50%,-50%);transition:left .35s ease,top .35s ease}
+#demo-title h1{font-size:60px;margin:0 0 14px;letter-spacing:-1.5px} #demo-title p{font-size:23px;color:#c3c2b7;margin:5px 0;max-width:1000px}
+#demo-title .k{color:#3987e5;font-weight:700;font-size:18px;letter-spacing:2px;text-transform:uppercase;margin-bottom:16px}
+#demo-cursor{position:fixed;z-index:9998;width:16px;height:16px;border-radius:50%;background:rgba(57,135,229,.35);border:2px solid #3987e5;pointer-events:none;transform:translate(-50%,-50%);transition:left .35s ease,top .35s ease}
 `;
 async function ensureOverlay() {
   await page.evaluate(css => {
@@ -77,16 +77,16 @@ await hover('#lb tbody tr:nth-child(2) td:nth-child(5) span'); await wait(2400);
 await hover('#lb tbody tr:nth-child(4) td:nth-child(9)'); await wait(1200);
 await cap('“Graduation” is not a quality signal everywhere', 'on Meteora DBC and Bags most tokens graduate within 10 minutes and keep < $100 of liquidity');
 await hover('#lb th[data-k="grad"]'); await wait(900);
-await hover('#lb tbody tr:nth-child(3) td:nth-child(9)'); await wait(4200);
+await hover('#lb tbody tr:nth-child(6) td:nth-child(9)'); await wait(4200);
 
 await scrollTo('#curves', -70);
 await cap('Kaplan–Meier survival curves per launchpad', 'young cohorts are right-censored, so curves stop where the data stops — nothing is extrapolated');
 const km = await page.locator('#km svg').boundingBox();
-for (const f of [0.12, 0.3, 0.45, 0.6, 0.7]) { await page.mouse.move(km.x + km.width * f, km.y + km.height * 0.5, { steps: 14 }); await wait(900); }
+for (const f of [0.12, 0.3, 0.45, 0.55, 0.62]) { await page.mouse.move(km.x + km.width * f, km.y + km.height * 0.5, { steps: 14 }); await wait(900); }
 await wait(1200);
 await cap('Is it just bots? Raise the bar to $1,000 of volume per hour', 'a sensitivity switch shows how much the definition matters');
 await page.selectOption('#thrSel', '1000'); await wait(1200);
-await page.mouse.move(km.x + km.width * 0.42, km.y + km.height * 0.5, { steps: 10 }); await wait(3200);
+await page.mouse.move(km.x + km.width * 0.36, km.y + km.height * 0.5, { steps: 10 }); await wait(3200);
 await page.selectOption('#thrSel', '100'); await wait(600);
 
 await scrollTo('#cohorts', -70);
@@ -96,15 +96,10 @@ await hover('#cohortTable tbody tr', 4); await wait(800);
 await page.locator('#cohortTable tbody tr').nth(4).click();
 await wait(2600);
 await page.mouse.wheel(0, 420); await wait(2400);
-await cap('On-chain check, live from your browser via Solana RPC', 'mint & freeze authority, holders, top-10 wallet share (PDAs like bonding curves excluded)');
-const btns = page.locator('button.chk');
-await hover('button.chk', 0); await wait(600);
-await btns.nth(0).click(); await wait(4500);
-const done = page.locator('#drill td span[data-tip]').first();
-if (await done.count()) { await done.hover(); await wait(3000); }
-
+await cap('Every token links to its pool on GeckoTerminal and its mint on Solana Explorer', 'lifetimes are re-measured by the cron at ages 4, 10, 17 and 33 days');
+await hover('#drill tbody tr', 2); await wait(3500);
 await scrollTo('#onchain', -70);
-await cap('Batch on-chain check on a 1-in-4 subsample', 'getMultipleAccounts + getProgramAccounts on SPL Token / Token-2022, ed25519 on-curve test for real wallets');
+await cap('On-chain check from Solana mainnet RPC (1-in-4 subsample)', 'getMultipleAccounts + getProgramAccounts on SPL Token / Token-2022 · 0 of 2,552 mints still had mint or freeze authority');
 await wait(5500);
 
 await scrollTo('#card', -70);
@@ -126,7 +121,7 @@ await wait(4200);
 await page.mouse.wheel(0, 700); await wait(3800);
 await page.mouse.wheel(0, 700); await wait(3000);
 await cap('');
-await title(`<div class="k">Afterlaunch</div><h1>afterlaunch.zuhause-server.workers.dev</h1><p>Survival of Solana launches, by launchpad — every number with n, CI and method.</p><p style="font-size:26px;margin-top:30px">On-chain data provided by GeckoTerminal · Powered by CoinGecko API · Solana mainnet RPC</p>`, 4500);
+await title(`<div class="k">Afterlaunch</div><h1>afterlaunch.zuhause-server.workers.dev</h1><p>Survival of Solana launches, by launchpad — every number with n, CI and method.</p><p style="font-size:18px;margin-top:22px">On-chain data provided by GeckoTerminal · Powered by CoinGecko API · Solana mainnet RPC</p>`, 4500);
 await ctx.close();
 await browser.close();
 const files = fs.readdirSync(RAW).filter(f => f.endsWith('.webm')).map(f => ({ f, s: fs.statSync(path.join(RAW, f)).size })).sort((a, b) => b.s - a.s);

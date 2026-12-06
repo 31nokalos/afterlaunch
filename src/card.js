@@ -33,7 +33,9 @@ export function cardModel(stats, lpId, metric) {
     lp: lp.name, color: lp.color, big: fmtPct(v.p),
     line1: `of ${lp.name} tokens launched ${range}`,
     line2: METRICS[key].label + '.',
-    def: `"Trading" = at least $${stats.definitions.activityUsdPerHour} of volume in an hour; life ends at a ${stats.definitions.dormantHours}h dormant gap.`,
+    def: key === 'grad'
+      ? (lp.graduation?.graduated ? `CoinGecko launchpad_details.completed. Of all graduates: ${Math.round(100 * lp.graduation.within10m / lp.graduation.graduated)}% within 10 min, ${Math.round(100 * lp.graduation.low_liquidity_now / lp.graduation.graduated)}% now under $100 liquidity.` : 'CoinGecko launchpad_details.completed.')
+      : `"Trading" = at least $${stats.definitions.activityUsdPerHour} of volume in an hour; life ends at a ${stats.definitions.dormantHours}h dormant gap.`,
     foot: `n = ${fmtN(v.n)} launches${lp.mode === 'sample' ? ' (random sample)' : ''} · 95% CI ${fmtPct(v.lo)}–${fmtPct(v.hi)}`,
     bars: bars.map(([l, b]) => ({ l, p: b?.p ?? null, n: b?.n ?? 0 })),
     metric: key,
