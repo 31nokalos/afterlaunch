@@ -31,6 +31,13 @@ async function runCron(env, source = 'cron') {
   const db = d1(env);
   const started = Math.floor(Date.now() / 1000);
   const today = new Date().toISOString().slice(0, 10);
+  // Write probe first: if D1 refuses writes (e.g. free-tier daily write limit), stop before spending API calls.
+  try {
+    await env.DB.prepare("INSERT OR REPLACE INTO meta(k,v,updated_ts) VALUES('heartbeat',?,?)").bind(source, started).run();
+  } catch (e) {
+    console.log('D1 not writable, skipping tick:', String(e?.message || e).slice(0, 160));
+    return { summary: 'skipped: D1 not writable', counts: {} };
+  }
   const used = (await env.DB.prepare("SELECT n FROM calls WHERE day=? AND api='coingecko'").bind(today).first())?.n || 0;
   const counts = {};
   const onCall = api => { counts[api] = (counts[api] || 0) + 1; };
@@ -86,7 +93,7 @@ export default {
     }
     if (p === '/api/admin/run' && req.method === 'POST') {
       if (!env.ADMIN_TOKEN || req.headers.get('authorization') !== 'Bearer ' + env.ADMIN_TOKEN) return json({ error: 'unauthorized' }, 0);
-      return json(await runCron(env, 'manual'), 0);
+      try { return json(await runCron(env, 'manual'), 0); } catch (e) { return json({ error: String(e?.message || e).slice(0, 300) }, 0); }
     }
     if (p.startsWith('/api/admin/onchain')) {
       if (!env.ADMIN_TOKEN || req.headers.get('authorization') !== 'Bearer ' + env.ADMIN_TOKEN) return json({ error: 'unauthorized' }, 0);
@@ -157,6 +164,6 @@ export default {
     return env.ASSETS.fetch(req);
   },
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(runCron(env, 'cron'));
+    ctx.waitUntil(runCron(env, 'cron').catch(e => console.log('cron failed:', String(e?.message || e).slice(0, 300))));
   },
 };

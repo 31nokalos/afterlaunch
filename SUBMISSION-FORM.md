@@ -17,7 +17,7 @@ CoinGecko's on-chain API is the data source for every survival number.
 - Hourly token OHLCV (`/tokens/{mint}/ohlcv/hour`) gives each token's lifetime: the last hour with at least $100 of volume before a 72h dormant gap.
 - `/tokens/multi` (50 per call) gives graduation status and time (`launchpad_details`), top-pool reserve and 24h volume for milestone liquidity snapshots.
 
-A Cloudflare cron keeps sampling new days and re-measuring tokens at ages 4, 10, 17 and 33 days. That produces the Kaplan–Meier curves (with right-censoring), the leaderboard, cohort drill-downs, PNG share cards and an embeddable chart. All are attributed "On-chain data provided by GeckoTerminal · Powered by CoinGecko API". About 8.6k calls so far.
+A Cloudflare cron keeps sampling new days and re-measuring tokens at ages 4, 10, 17 and 33 days. That produces the Kaplan–Meier curves (with right-censoring), the leaderboard, cohort drill-downs, PNG share cards and an embeddable chart. All are attributed "On-chain data provided by GeckoTerminal · Powered by CoinGecko API". About 8.8k calls so far.
 
 ## How does your project use Solana?
 
